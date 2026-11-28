@@ -274,6 +274,27 @@ import Testing
 			])
 	}
 
+	// As in java-sdk (invalidateAssignmentsPinnedWithMissingUnit, and its
+	// attributeSetAfterAnIneligibleResolutionWaitsForTheNextPeriod) and javascript-sdk, setUnit only
+	// re-resolves a slot that had no linked unit. A slot resolved ineligible keeps that resolution for
+	// the period even when a later linked unit could serve, and the next period serves it.
+	@Test func linkedLateUnitDoesNotReResolveAnIneligibleSlotWithinThePeriod() async throws {
+		let clusters: [(String, Any)] = [(SB.unitType, SB.clusterPath), ("user_id", "city")]
+		let sb = SwitchbackEnv()
+		let context = sb.context(SB.data([SB.switchback(arms: 10, clusters: clusters)]), attributes: [:])
+		#expect(context.treatment(for: "exp_sb") == 0)
+		context.setAttribute("city", to: SB.clusterKey)
+		try context.setUnit(.userID, to: "u1")
+		#expect(context.treatment(for: "exp_sb") == 0)
+		#expect(context.pendingEventCount == 0)
+		sb.clock.now += SB.hour
+		#expect(context.treatment(for: "exp_sb") == SB.expected10Arms[1])
+		#expect(
+			try await sb.publish(context) == [
+				SB.exposure(SB.expected10Arms[1], SB.anchor + SB.hour, unit: "user_id")
+			])
+	}
+
 	@Test func unrelatedLateUnitDoesNotEvictAnIneligibleCluster() async throws {
 		let sb = SwitchbackEnv()
 		let context = sb.context(SB.data([SB.switchback(arms: 10)]), attributes: [:])
