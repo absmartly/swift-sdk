@@ -246,10 +246,10 @@ final class ContextTest: XCTestCase {
 		}
 	}
 
-	// setData moves a loading context to ready without settling readiness; the pending initial load
-	// must still settle waiters registered before it, whether it later succeeds or fails.
+	#if DEBUG
 	// A completion that did not win settles readiness but must not schedule the goal publish itself:
-	// setData made the context ready and owns that scheduling.
+	// setData made the context ready and owns that scheduling. Waits for the losing completion itself
+	// (the initialLoadSettled hook): waitUntilReady() resolves at once because setData already won.
 	func testLosingInitialLoadDoesNotScheduleQueuedGoals() throws {
 		for fail in [false, true] {
 			scheduler.scheduleAfterExecuteCallsCount = 0
@@ -258,18 +258,22 @@ final class ContextTest: XCTestCase {
 			context.track("queued_goal", properties: ["amount": 1])
 			context.setData(try getContextData())
 			XCTAssertEqual(0, scheduler.scheduleAfterExecuteCallsCount, "fail=\(fail)")
-			let settled = expectation(description: "settled fail=\(fail)")
-			_ = context.waitUntilReady().done { _ in settled.fulfill() }
+			let handled = XCTestExpectation(description: "losing completion handled, fail=\(fail)")
+			Context.setTestHook(.initialLoadSettled) { handled.fulfill() }
+			defer { Context.setTestHook(.initialLoadSettled, nil) }
 			if fail {
 				resolver.reject(ABSmartlyError("load failed"))
 			} else {
 				resolver.fulfill(try getContextData())
 			}
-			wait(for: [settled], timeout: 2.0)
+			wait(for: [handled], timeout: 2.0)
 			XCTAssertEqual(0, scheduler.scheduleAfterExecuteCallsCount, "fail=\(fail)")
 		}
 	}
+	#endif
 
+	// setData moves a loading context to ready without settling readiness; the pending initial load
+	// must still settle waiters registered before it, whether it later succeeds or fails.
 	func testInitialLoadSettlesReadinessAfterSetDataWonTheRace() throws {
 		for fail in [false, true] {
 			let (load, resolver) = Promise<ContextData>.pending()

@@ -638,6 +638,19 @@ extension SwitchbackDecodingTest {
 		XCTAssertEqual("switchback", experiment.randomizationType)
 		XCTAssertThrowsError(try ContextData.decode(from: json5))
 	}
+
+	// The caller's assumesTopLevelDictionary setting reaches the private ordered decoder too.
+	func testOrderedDecodeKeepsTheCallersTopLevelDictionarySetting() throws {
+		let json5 = Data("experiments:[{name:'e',randomizationType:'switchback',switchbackClusters:{b:'x',a:'y'}}]".utf8)
+		let decoder = JSONDecoder()
+		decoder.allowsJSON5 = true
+		decoder.assumesTopLevelDictionary = true
+		let experiment = try ContextData.decode(from: json5, decoder: decoder).experiments[0]
+		XCTAssertEqual("switchback", experiment.randomizationType)
+		let withoutTopLevel = JSONDecoder()
+		withoutTopLevel.allowsJSON5 = true
+		XCTAssertThrowsError(try ContextData.decode(from: json5, decoder: withoutTopLevel))
+	}
 	#endif
 
 }
