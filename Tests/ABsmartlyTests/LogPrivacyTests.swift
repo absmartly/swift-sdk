@@ -45,6 +45,20 @@ import Testing
 		}
 	}
 
+	// An unusable switchback allow-list is logged once, with the experiment name kept private.
+	@Test func switchbackAllowListDiagnosticKeepsTheExperimentNamePrivate() throws {
+		let marker = UUID().uuidString
+		_ = try ContextData(
+			json: Data(
+				"{\"experiments\":[{\"id\":1,\"name\":\"sb_\(marker)\",\"randomizationType\":\"switchback\",\"switchbackClusters\":{\"u\":\"p\"},\"switchbackClusterValues\":[1.5]}]}"
+					.utf8))
+		let entries = LogCapture.entries(containing: marker)
+		#expect(entries.count == 1)
+		#expect(entries.first?.summary.hasPrefix("Ignoring switchbackClusters:") == true)
+		#expect(entries.first?.summary.contains(marker) == false)
+		#expect(entries.first?.detail?.contains(marker) == true)
+	}
+
 	@Test func variantConfigTextIsPrivate() {
 		let marker = UUID().uuidString
 		let secret = "secret-\(marker)"
