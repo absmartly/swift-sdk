@@ -217,7 +217,7 @@ public struct Experiment: Sendable, Equatable, Codable {
 				.map(\.text)
 			if switchbackClusterValues == nil {
 				Log.error(
-					"Ignoring switchbackClusters: switchbackClusterValues is not an array of strings.",
+					"Ignoring switchbackClusters: switchbackClusterValues is not an array of strings, integers or booleans.",
 					detail: "Experiment '\(name)'.")
 				return
 			}
