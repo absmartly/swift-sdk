@@ -247,9 +247,8 @@ final class ContextTest: XCTestCase {
 	}
 
 	#if DEBUG
-	// A completion that did not win settles readiness but must not schedule the goal publish itself:
-	// setData made the context ready and owns that scheduling. Waits for the losing completion itself
-	// (the initialLoadSettled hook): waitUntilReady() resolves at once because setData already won.
+	// A losing completion must not schedule the goal publish. Waits on the initialLoadSettled hook,
+	// because waitUntilReady() resolves at once once setData has won.
 	func testLosingInitialLoadDoesNotScheduleQueuedGoals() throws {
 		for fail in [false, true] {
 			scheduler.scheduleAfterExecuteCallsCount = 0

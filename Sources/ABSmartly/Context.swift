@@ -199,11 +199,8 @@ public final class Context {
 				let wins = self.state.load(ordering: .acquiring) == Context.loading
 				if wins {
 					self.commitData(prepared)
-					// Ready before delivery so a logger's ready handler can read the context.
-					// Under eventLock, like track()'s append: with only atomics, track()'s state load
-					// (in setTimeout()) and settleReadiness()'s pendingCount load could both see the
-					// old values (store-load reordering), and neither would schedule the goal. No
-					// deterministic test can force that reordering.
+					// Under eventLock, like track()'s append, so a goal tracked concurrently is scheduled
+					// by one side or the other (atomics alone allow store-load reordering).
 					self.eventLock.lock()
 					self.state.store(Context.readyState, ordering: .releasing)
 					self.eventLock.unlock()
@@ -213,8 +210,7 @@ public final class Context {
 					self.setRefreshTimer()
 					self.deliverOnMain { self.logEvent(event: .ready(data: data)) }
 				}
-				// Even when it did not win (close or setData got there first), the initial load settles
-				// readiness waiters. settleReadiness() releases its resolver once, so this never doubles.
+				// Settle waiters even when close or setData won; settleReadiness() fires at most once.
 				self.settleReadiness(scheduleGoals: wins)
 				#if DEBUG
 				Context.runTestHook(.initialLoadSettled)
@@ -237,9 +233,7 @@ public final class Context {
 				let wins = self.state.load(ordering: .acquiring) == Context.loading
 				if wins {
 					self.applyDataFailed(error)
-					// Under eventLock too (defensive): a failed-state exposure is only queued, under
-					// eventLock, by a thread that already sees the context failed, so the flush's
-					// re-check under eventLock sees it failed either way.
+					// Under eventLock too, so a flush's re-check sees the failed state.
 					self.eventLock.lock()
 					self.state.store(Context.failedState, ordering: .releasing)
 					self.eventLock.unlock()
@@ -249,8 +243,7 @@ public final class Context {
 				if wins {
 					self.deliverOnMain { self.logError(error: error) }
 				}
-				// Goals queued while loading wait for a successful refresh (setTimeout() schedules nothing
-				// on a failed context). Readiness settles whether or not this completion won.
+				// Queued goals wait for a successful refresh; readiness settles regardless.
 				self.settleReadiness(scheduleGoals: wins)
 				#if DEBUG
 				Context.runTestHook(.initialLoadSettled)
