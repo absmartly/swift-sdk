@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.0 (unreleased)
+## 2.2.0 (2026-11-30)
 
 Switchback experiments, matching the Java SDK (java-sdk#15, 1.10.0) and the JavaScript SDK
 (javascript-sdk#69, 1.14.1). The `X-Agent` header is `absmartly-swift-sdk/2.2.0`. A payload without
