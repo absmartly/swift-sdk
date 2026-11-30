@@ -51,10 +51,12 @@ class PublishWorkflowTests(unittest.TestCase):
         block, script = step("Publish to CocoaPods trunk")
         guard = re.search(r"^        if: (.+)$", block, re.MULTILINE)
         self.assertIsNotNone(guard)
-        self.assertEqual(guard.group(1), "github.ref_name != 'v2.1.0'")
-        # Evaluate the exact single comparison supported above, like the Actions step condition.
-        excluded = re.fullmatch(r"github.ref_name != '([^']+)'", guard.group(1)).group(1)
-        if tag != excluded:
+        self.assertEqual(guard.group(1), "github.ref_name != 'v2.1.0' && github.ref_name != 'v2.2.0'")
+        # Evaluate the exact `!=` conjunction supported above, like the Actions step condition.
+        clauses = guard.group(1).split(" && ")
+        excluded = [re.fullmatch(r"github.ref_name != '([^']+)'", clause).group(1) for clause in clauses]
+        self.assertEqual(excluded, ["v2.1.0", "v2.2.0"])
+        if tag not in excluded:
             result = self.run_script(script, COCOAPODS_TRUNK_TOKEN=token,
                                      PODSPEC="ABsmartly.podspec", POD_EXIT=pod_exit)
             if result.returncode:
@@ -65,15 +67,18 @@ class PublishWorkflowTests(unittest.TestCase):
     def calls(self):
         return self.log.read_text() if self.log.exists() else ""
 
-    def test_210_skips_trunk_without_token_but_creates_release(self):
-        result = self.release("v2.1.0")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("pod ", self.calls())
-        self.assertIn("gh release create v2.1.0", self.calls())
-        self.assertIn("--latest=true", self.calls())
+    def test_swiftpm_only_tags_skip_trunk_without_token_but_create_release(self):
+        for tag in ("v2.1.0", "v2.2.0"):
+            with self.subTest(tag=tag):
+                self.log.unlink(missing_ok=True)
+                result = self.release(tag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("pod ", self.calls())
+                self.assertIn("gh release create " + tag, self.calls())
+                self.assertIn("--latest=true", self.calls())
 
     def test_other_tags_keep_trunk_before_github_release(self):
-        for tag in ("v2.0.0", "v2.1.1", "v2.2.0", "v2.1.0-rc.1", "v1.5.1"):
+        for tag in ("v2.0.0", "v2.1.1", "v2.2.1", "v2.3.0", "v2.1.0-rc.1", "v2.2.0-rc.1", "v1.5.1"):
             with self.subTest(tag=tag):
                 self.log.unlink(missing_ok=True)
                 result = self.release(tag, token="test-placeholder")
@@ -90,7 +95,7 @@ class PublishWorkflowTests(unittest.TestCase):
         self.assertEqual(self.calls(), "")
 
     def test_trunk_failure_still_prevents_github_release(self):
-        result = self.release("v2.2.0", token="test-placeholder", pod_exit="1")
+        result = self.release("v2.2.1", token="test-placeholder", pod_exit="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("gh ", self.calls())
 
