@@ -45,7 +45,7 @@ and choose the `ABsmartly` (and optionally `ABsmartlyUI`) product.
 
 ### CocoaPods
 
-**No 2.x release is published to CocoaPods** (2.1.0 is Swift Package Manager only). Use the SwiftPM
+**No 2.x release is published to CocoaPods** (2.1.0 and 2.2.0 are Swift Package Manager only). Use the SwiftPM
 installation above for holdouts, switchbacks and the 2.x API.
 
 The last available CocoaPods release is **`ABSmartlySwiftSDK` 1.3.4** (legacy 1.x API and module
@@ -55,8 +55,8 @@ The last available CocoaPods release is **`ABSmartlySwiftSDK` 1.3.4** (legacy 1.
 pod 'ABSmartlySwiftSDK', '1.3.4'  # legacy SDK, not Swift 2.x
 ```
 
-The CocoaPods trunk stops accepting new versions on 2026-12-02. The explicit 2.1.0 SwiftPM-only
-exception applies regardless of that date.
+The CocoaPods trunk stops accepting new versions on 2026-12-02. The explicit 2.1.0 and 2.2.0
+SwiftPM-only exceptions apply regardless of that date.
 
 ## Getting started
 

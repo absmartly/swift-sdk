@@ -6,6 +6,9 @@ Switchback experiments, matching the Java SDK (java-sdk#15, 1.10.0) and the Java
 (javascript-sdk#69, 1.14.1). The `X-Agent` header is `absmartly-swift-sdk/2.2.0`. A payload without
 switchbacks is served and published exactly as in 2.1.0.
 
+**Distribution: Swift Package Manager only.** No CocoaPods release is published for 2.2.0, as for
+2.1.0. Install 2.2.0 through SwiftPM to use switchbacks and the 2.x API.
+
 ### Added
 - Switchback experiments (R33, cluster-defined). An experiment with `randomizationType: "switchback"` is served by cluster and time: the first context unit, in `switchbackClusters` order, whose attribute path gives a value serves it, and the variant is the balanced-block draw for that raw cluster key and the period `floorDiv(now - switchbackStartAt, switchbackPeriodMs)`. Units that disagree, a value outside `switchbackClusterValues`, a missing value, no linked unit, a time before `switchbackStartAt` or an unservable schedule (an anchor that is unset, not hour aligned or out of range, a period that is not positive, fewer than two arms) give control with no exposure on the normal draw path. Overrides still win; with an eligible cluster, rules, a strict audience and full-on are evaluated even before the anchor or on an unservable schedule.
 - Precedence: an override, then a matching assignment rule (a split rule randomizes over the serving unit), then a strict audience mismatch, then full-on, then traffic (on the serving unit), then a custom assignment, then the draw. Exposure flags are those of a unit experiment in the same case. Holdouts never apply to a switchback.
