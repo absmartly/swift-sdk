@@ -287,7 +287,7 @@ extension ContextTests {
 	}
 
 	// A custom assignment does not bypass a strict audience, so the candidate stays unassigned and the
-	// later assigned one wins (cross-SDK scenario 356, recorded from java-sdk).
+	// later assigned one wins (adapted from cross-SDK scenario 356, recorded from java-sdk).
 	@Test func getVariableValueSharedKeyCustomAssignmentOnStrictMismatchDoesNotWin() {
 		let env = ContextEnv()
 		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictOnCountry())
@@ -295,6 +295,7 @@ extension ContextTests {
 		context.setCustomAssignment(1, for: "exp_one")
 
 		#expect(context.variable("icon", default: "default", exposing: false) == "two")
+		#expect(env.log.exposures.isEmpty)
 		#expect(context.variable("icon", default: "default") == "two")
 		#expect(context.variable("icon", default: "default") == "two")
 		#expect(env.log.exposures == [exposure(2, "exp_two", "session_id", 1, true, true, false, true, false, false)])
@@ -305,7 +306,7 @@ extension ContextTests {
 	}
 
 	// An attribute change that makes the strict candidate match flips the winner to it, and it is
-	// exposed once (cross-SDK scenario 362, recorded from java-sdk).
+	// exposed once (adapted from cross-SDK scenario 362, recorded from java-sdk).
 	@Test func getVariableValueSharedKeyAttributeMatchingTheStrictAudienceFlipsTheWinner() {
 		let env = ContextEnv()
 		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictOnCountry())
@@ -314,6 +315,7 @@ extension ContextTests {
 
 		context.setAttribute("country", to: "US")
 		#expect(context.variable("icon", default: "default", exposing: false) == "one")
+		#expect(env.log.exposures.count == 1)
 		#expect(context.variable("icon", default: "default") == "one")
 		#expect(context.variable("icon", default: "default") == "one")
 		#expect(
