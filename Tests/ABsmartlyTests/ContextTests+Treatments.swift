@@ -274,6 +274,56 @@ extension ContextTests {
 		#expect(env.log.exposures.map(\.name) == ["exp_two", "exp_one"])
 	}
 
+	// exp_one's strict audience reads `country` (US only).
+	private static func sharedKeyFirstStrictOnCountry() -> [String] {
+		let one = sharedKeyExperiment(
+			id: 1, name: "exp_one", fullOnVariant: 0, configs: ["{\"icon\":\"zero\"}", "{\"icon\":\"one\"}"]
+		).replacingOccurrences(
+			of: "\"audience\":null",
+			with:
+				"\"audienceStrict\":true,\"audience\":\"{\\\"filter\\\":[{\\\"eq\\\":[{\\\"var\\\":\\\"country\\\"},{\\\"value\\\":\\\"US\\\"}]}]}\""
+		)
+		return [one, sharedKeyExperiment(id: 2, name: "exp_two", configs: [nil, "{\"icon\":\"two\"}"])]
+	}
+
+	// A custom assignment does not bypass a strict audience, so the candidate stays unassigned and the
+	// later assigned one wins (cross-SDK scenario 356, recorded from java-sdk).
+	@Test func getVariableValueSharedKeyCustomAssignmentOnStrictMismatchDoesNotWin() {
+		let env = ContextEnv()
+		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictOnCountry())
+		context.setAttribute("country", to: "IE")
+		context.setCustomAssignment(1, for: "exp_one")
+
+		#expect(context.variable("icon", default: "default", exposing: false) == "two")
+		#expect(context.variable("icon", default: "default") == "two")
+		#expect(context.variable("icon", default: "default") == "two")
+		#expect(env.log.exposures == [exposure(2, "exp_two", "session_id", 1, true, true, false, true, false, false)])
+		#expect(context.treatment(for: "exp_one") == 0)
+		#expect(
+			env.log.exposures.last == exposure(1, "exp_one", "session_id", 0, false, true, false, false, false, true))
+		#expect(context.pendingEventCount == 2)
+	}
+
+	// An attribute change that makes the strict candidate match flips the winner to it, and it is
+	// exposed once (cross-SDK scenario 362, recorded from java-sdk).
+	@Test func getVariableValueSharedKeyAttributeMatchingTheStrictAudienceFlipsTheWinner() {
+		let env = ContextEnv()
+		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictOnCountry())
+		context.setAttribute("country", to: "IE")
+		#expect(context.variable("icon", default: "default") == "two")
+
+		context.setAttribute("country", to: "US")
+		#expect(context.variable("icon", default: "default", exposing: false) == "one")
+		#expect(context.variable("icon", default: "default") == "one")
+		#expect(context.variable("icon", default: "default") == "one")
+		#expect(
+			env.log.exposures == [
+				exposure(2, "exp_two", "session_id", 1, true, true, false, true, false, false),
+				exposure(1, "exp_one", "session_id", 1, true, true, false, false, false, false),
+			])
+		#expect(context.pendingEventCount == 2)
+	}
+
 	@Test func getVariableValueSharedKeyFirstUnassignedButOverriddenWins() {
 		let env = ContextEnv()
 		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstUnassigned())
