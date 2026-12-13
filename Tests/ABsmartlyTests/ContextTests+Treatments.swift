@@ -242,8 +242,6 @@ extension ContextTests {
 		#expect(context.pendingEventCount == 1)
 	}
 
-	// exp_one has a strict audience, by default one the unit never matches, so it gives the control
-	// variant without being assigned; exp_two is assigned.
 	private static func sharedKeyFirstStrictAudienceMismatch(
 		filter: String = "[{\\\"value\\\":false}]"
 	) -> [String] {
