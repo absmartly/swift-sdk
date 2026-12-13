@@ -242,16 +242,20 @@ extension ContextTests {
 		#expect(context.pendingEventCount == 1)
 	}
 
-	// exp_one has a strict audience the unit does not match, so it gives the control variant without
-	// being assigned; exp_two is assigned.
-	private static func sharedKeyFirstStrictAudienceMismatch() -> [String] {
+	// exp_one has a strict audience, by default one the unit never matches, so it gives the control
+	// variant without being assigned; exp_two is assigned.
+	private static func sharedKeyFirstStrictAudienceMismatch(
+		filter: String = "[{\\\"value\\\":false}]"
+	) -> [String] {
 		let one = sharedKeyExperiment(
 			id: 1, name: "exp_one", fullOnVariant: 0, configs: ["{\"icon\":\"zero\"}", "{\"icon\":\"one\"}"]
 		).replacingOccurrences(
 			of: "\"audience\":null",
-			with: "\"audienceStrict\":true,\"audience\":\"{\\\"filter\\\":[{\\\"value\\\":false}]}\"")
+			with: "\"audienceStrict\":true,\"audience\":\"{\\\"filter\\\":\(filter)}\"")
 		return [one, sharedKeyExperiment(id: 2, name: "exp_two", configs: [nil, "{\"icon\":\"two\"}"])]
 	}
+
+	private static let countryIsUS = "[{\\\"eq\\\":[{\\\"var\\\":\\\"country\\\"},{\\\"value\\\":\\\"US\\\"}]}]"
 
 	@Test func getVariableValueSharedKeyStrictAudienceMismatchLosesAndOnlyTheWinnerIsExposed() {
 		let env = ContextEnv()
@@ -274,23 +278,11 @@ extension ContextTests {
 		#expect(env.log.exposures.map(\.name) == ["exp_two", "exp_one"])
 	}
 
-	// exp_one's strict audience reads `country` (US only).
-	private static func sharedKeyFirstStrictOnCountry() -> [String] {
-		let one = sharedKeyExperiment(
-			id: 1, name: "exp_one", fullOnVariant: 0, configs: ["{\"icon\":\"zero\"}", "{\"icon\":\"one\"}"]
-		).replacingOccurrences(
-			of: "\"audience\":null",
-			with:
-				"\"audienceStrict\":true,\"audience\":\"{\\\"filter\\\":[{\\\"eq\\\":[{\\\"var\\\":\\\"country\\\"},{\\\"value\\\":\\\"US\\\"}]}]}\""
-		)
-		return [one, sharedKeyExperiment(id: 2, name: "exp_two", configs: [nil, "{\"icon\":\"two\"}"])]
-	}
-
 	// A custom assignment does not bypass a strict audience, so the candidate stays unassigned and the
 	// later assigned one wins (adapted from cross-SDK scenario 356, recorded from java-sdk).
 	@Test func getVariableValueSharedKeyCustomAssignmentOnStrictMismatchDoesNotWin() {
 		let env = ContextEnv()
-		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictOnCountry())
+		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictAudienceMismatch(filter: Self.countryIsUS))
 		context.setAttribute("country", to: "IE")
 		context.setCustomAssignment(1, for: "exp_one")
 
@@ -309,7 +301,7 @@ extension ContextTests {
 	// exposed once (adapted from cross-SDK scenario 362, recorded from java-sdk).
 	@Test func getVariableValueSharedKeyAttributeMatchingTheStrictAudienceFlipsTheWinner() {
 		let env = ContextEnv()
-		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictOnCountry())
+		let context = Self.sharedKeyContext(env, Self.sharedKeyFirstStrictAudienceMismatch(filter: Self.countryIsUS))
 		context.setAttribute("country", to: "IE")
 		#expect(context.variable("icon", default: "default") == "two")
 
