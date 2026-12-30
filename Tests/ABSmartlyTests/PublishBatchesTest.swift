@@ -1,0 +1,117 @@
+import Foundation
+import PromiseKit
+import XCTest
+
+@testable import ABSmartly
+
+final class PublishBatchesTest: XCTestCase {
+	private let http = HTTPClientMock()
+	private var statuses: [Int] = []
+	private var onPut: (() -> Void)?
+
+	private func makeContext() throws -> Context {
+		let config = ContextConfig()
+		config.publishDelay = -1
+		config.setUnits(units: ["user_id": "1", "session_id": "2"])
+		let client = try DefaultClient(
+			config: ClientConfig(apiKey: "test", application: "app", endpoint: "https://localhost", environment: "test"),
+			httpClient: http)
+		http.putUrlQueryHeadersBodyClosure = { [unowned self] _, _, _, _ in
+			self.onPut?()
+			return .value(DefaultHTTPResponse(
+				status: self.statuses.isEmpty ? 200 : self.statuses.removeFirst(), statusMessage: "response",
+				contentType: "text/html", content: Data("<html/>".utf8)))
+		}
+		return Context(
+			config: config, clock: FixedClock(1_620_000_000_000), scheduler: SchedulerMock(),
+			handler: DefaultContextPublisher(client: client), provider: ContextDataProviderMock(), logger: nil,
+			parser: DefaultVariableParser(), matcher: AudienceMatcher(),
+			promise: .value(try ContextData.decode(from: Data(#"{"experiments":[]}"#.utf8))))
+	}
+
+	private func settle(_ promise: Promise<Void>) throws {
+		let done = expectation(description: "publish settled")
+		promise.pipe { _ in done.fulfill() }
+		wait(for: [done], timeout: 10)
+		if let error = promise.error { throw error }
+	}
+
+	private var bodies: [Data] {
+		http.putUrlQueryHeadersBodyReceivedInvocations.compactMap { $0.body }
+	}
+
+	private func names() throws -> [[String]] {
+		try bodies.map { body in
+			let data = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+			let goals = try XCTUnwrap(data["goals"] as? [[String: Any]])
+			return goals.compactMap { $0["name"] as? String }
+		}
+	}
+
+	func testRecoversAfterOutageWithinUTF8Limit() throws {
+		let context = try makeContext()
+		let payload = JSON(String(repeating: "🌊", count: 925_000))
+		statuses = [401, 401, 401]
+		for name in ["a", "b", "c"] {
+			context.track(name, properties: ["text": payload])
+			XCTAssertThrowsError(try settle(context.publish()))
+		}
+		XCTAssertEqual(context.getPendingCount(), 3)
+		context.track("d", properties: ["text": payload])
+		try settle(context.publish())
+		XCTAssertTrue(bodies.allSatisfy { $0.count <= 9 * 1024 * 1024 })
+		XCTAssertEqual(Array(try names().dropFirst(3)), [["a", "b"], ["c", "d"]])
+		XCTAssertEqual(context.getPendingCount(), 0)
+	}
+
+	func testUnitFanoutAndTrackingDuringPartialFailure() throws {
+		let context = try makeContext()
+		for index in 0..<4501 { context.track("g\(index)") }
+		statuses = [200, 401]
+		onPut = { [weak self] in
+			self?.onPut = nil
+			context.track("later")
+		}
+		XCTAssertThrowsError(try settle(context.publish()))
+		XCTAssertEqual(context.getPendingCount(), 2)
+		try settle(context.publish())
+		let groups = try names()
+		XCTAssertEqual(groups.first?.count, 4500)
+		XCTAssertEqual(groups.last, ["g4500", "later"])
+	}
+
+	func test413KeepsOnlyRejectedGoal() throws {
+		let context = try makeContext()
+		context.track("bad")
+		context.track("ok")
+		statuses = [413, 413]
+		XCTAssertThrowsError(try settle(context.publish()))
+		XCTAssertEqual(context.getPendingCount(), 1)
+		try settle(context.close())
+		XCTAssertEqual(try names(), [["bad", "ok"], ["bad"], ["ok"], ["bad"]])
+	}
+
+	func testBoundsConsecutiveRejections() throws {
+		let context = try makeContext()
+		for _ in 0..<8 { context.track("same") }
+		statuses = Array(repeating: 413, count: 10)
+		XCTAssertThrowsError(try settle(context.publish()))
+		XCTAssertEqual(try names().map { $0.count }, [8, 4, 2, 1, 1])
+		XCTAssertEqual(context.getPendingCount(), 8)
+		statuses = []
+		try settle(context.publish())
+		XCTAssertEqual(try names().last?.count, 8)
+	}
+
+	func testLargeSingleGoalPastAnOversizedOne() throws {
+		let context = try makeContext()
+		let mib = 1024 * 1024
+		context.track("huge", properties: ["text": JSON(String(repeating: "x", count: 10 * mib))])
+		context.track("large", properties: ["text": JSON(String(repeating: "x", count: 9 * mib))])
+		XCTAssertThrowsError(try settle(context.publish()))
+		XCTAssertEqual(context.getPendingCount(), 1)
+		XCTAssertEqual(try names(), [["large"]])
+		let size = try XCTUnwrap(bodies.first?.count)
+		XCTAssertTrue(size > 9 * mib && size <= 10 * mib)
+	}
+}

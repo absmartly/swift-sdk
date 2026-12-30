@@ -1035,15 +1035,31 @@ public final class Context {
 						localAttributes)
 
 					// Held strongly until the publish settles, so a failure is never reported as success.
-					let publishPromise = handler.publish(event: event).done(on: DispatchQueue.global()) { [self] in
-						self.deliverOnMain { self.logEvent(event: .publish(event: event)) }
-					}.recover(on: DispatchQueue.global(), policy: .allErrors) { [self] error -> Promise<Void> in
+					let batches: PublishBatches?
+					let send: Promise<Void>
+					if let client = (handler as? DefaultContextEventHandler)?.defaultClient {
+						let queue = PublishBatches(event)
+						batches = queue
+						send = queue.publish(using: client) { [self] batch in
+							self.deliverOnMain { self.logEvent(event: .publish(event: batch)) }
+						}
+					} else {
+						batches = nil
+						send = handler.publish(event: event).done(on: DispatchQueue.global()) { [self] in
+							self.deliverOnMain { self.logEvent(event: .publish(event: event)) }
+						}
+					}
+					let publishPromise = send.recover(on: DispatchQueue.global(), policy: .allErrors) { [self] error -> Promise<Void> in
 						// .allErrors: a cancelled publish must re-queue its events too, or they are lost
 						// and close() never settles.
+						let pending = batches?.pending
+						let remainingExposures = pending?.exposures ?? localExposures
+						let remainingGoals = pending?.goals ?? localAchievements
 						self.eventLock.lock()
-						self.exposures.insert(contentsOf: localExposures, at: 0)
-						self.achievements.insert(contentsOf: localAchievements, at: 0)
-						self.pendingCount.wrappingIncrement(by: UInt(eventCount), ordering: .releasing)
+						self.exposures.insert(contentsOf: remainingExposures, at: 0)
+						self.achievements.insert(contentsOf: remainingGoals, at: 0)
+						self.pendingCount.wrappingIncrement(
+							by: UInt(remainingExposures.count + remainingGoals.count), ordering: .releasing)
 						self.eventLock.unlock()
 
 						Logger.error("Publish failed: \(error.safeLocalizedDescription)")

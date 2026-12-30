@@ -87,20 +87,17 @@ public final class DefaultClient: Client {
 	}
 
 	public func publish(event: PublishEvent) -> Promise<Void> {
-		return Promise<Void> { seal in
-			do {
-				let data = try JSONEncoder().encode(event)
-				httpClient.put(url: url, query: nil, headers: headers, body: data).done(on: DispatchQueue.global()) { response in
-					guard (200...299).contains(response.status) else {
-						seal.reject(ABSmartlyHTTPError(response.status, response.statusMessage))
-						return
-					}
-					seal.fulfill(())
-				}.catch(on: DispatchQueue.global(), policy: .allErrors) { error in
-					seal.reject(error)
-				}
-			} catch {
-				seal.reject(error)
+		do {
+			return publish(body: try JSONEncoder().encode(event))
+		} catch {
+			return Promise(error: error)
+		}
+	}
+
+	func publish(body: Data) -> Promise<Void> {
+		return httpClient.put(url: url, query: nil, headers: headers, body: body).map(on: DispatchQueue.global()) { response in
+			guard (200...299).contains(response.status) else {
+				throw ABSmartlyHTTPError(response.status, response.statusMessage)
 			}
 		}
 	}
