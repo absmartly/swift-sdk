@@ -395,7 +395,7 @@ public final class Context: Sendable {
 			if state.failed {
 				state.exposures = []
 				state.goals = []
-				state.deferred = DeferredEvents()
+				state.deferred = []
 				state.pendingCount = 0
 				return nil
 			}
@@ -404,7 +404,7 @@ public final class Context: Sendable {
 			let exposures = state.exposures
 			let goals = state.goals
 			let deferred = state.deferred
-			state.deferred = DeferredEvents()
+			state.deferred = []
 			state.exposures = []
 			state.goals = []
 			state.pendingCount = 0
@@ -428,7 +428,7 @@ public final class Context: Sendable {
 	}
 
 	private func send(
-		_ event: PublishEvent, deferred: DeferredEvents, id: Int, preserveAttributeFloatSyntax: Bool
+		_ event: PublishEvent, deferred: [DeferredEvent], id: Int, preserveAttributeFloatSyntax: Bool
 	) async -> Result<Void, ABsmartlyError> {
 		let result: Result<Void, ABsmartlyError>
 		var batches = PublishBatches(event, deferred: deferred, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
@@ -447,10 +447,10 @@ public final class Context: Sendable {
 		} catch {
 			let pending = batches.pending
 			storage.withLock { state in
-				state.exposures.insert(contentsOf: pending.fresh.exposures, at: 0)
-				state.goals.insert(contentsOf: pending.fresh.goals, at: 0)
-				state.deferred.append(pending.deferred)
-				state.pendingCount += pending.fresh.count + pending.deferred.count
+				state.exposures.insert(contentsOf: pending.exposures, at: 0)
+				state.goals.insert(contentsOf: pending.goals, at: 0)
+				state.deferred += pending.deferred
+				state.pendingCount += pending.exposures.count + pending.goals.count + pending.deferred.count
 			}
 			Log.error("Publish failed", error)
 			emitError(error, onMain: true)

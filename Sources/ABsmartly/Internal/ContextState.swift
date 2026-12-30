@@ -113,7 +113,7 @@ struct ContextState {
 
 	var exposures: [Exposure] = []
 	var goals: [Goal] = []
-	var deferred = DeferredEvents()
+	var deferred: [DeferredEvent] = []
 	var pendingCount = 0
 
 	// Async lifecycle.

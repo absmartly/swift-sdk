@@ -140,4 +140,50 @@ import Testing
 		try await context.publish()
 		#expect(env.log.publishes.map { $0.goals.map(\.name) } == [["a"], ["b"]])
 	}
+
+	@Test(arguments: [true, false])
+	func rotatesRejectedEventsWhenAnOlderGoalBecomesDeliverable(exposures: Bool) async throws {
+		let env = ContextEnv(retries: 3)
+		let context = env.context()
+		for name in ["bad1", "bad2"] {
+			if exposures {
+				context.setOverride(1, for: name)
+				_ = context.treatment(for: name)
+			} else {
+				context.track(name)
+			}
+		}
+		context.track("recover")
+		env.transport.defaultPublishStatus = 413
+		for _ in 0..<2 {
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+			#expect(context.pendingEventCount == 3)
+		}
+		for _ in 0..<24 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad"#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		for _ in 0..<2 {
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		}
+		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["recover"])
+		#expect(context.pendingEventCount == 2)
+	}
+
+	@Test func retriesOnlyTransientResponsesWithinABatch() async throws {
+		let env = ContextEnv(retries: 3)
+		let context = env.context()
+		context.track("a")
+		context.track("b")
+		env.transport.enqueue(status: 413)
+		for _ in 0..<3 { env.transport.enqueue(status: 503) }
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		let sizes = env.transport.publishes.map { $0.body!.count }
+		try #require(sizes.count == 4)
+		#expect(sizes[0] > sizes[1])
+		#expect(Set(sizes.dropFirst()).count == 1)
+		#expect(context.pendingEventCount == 2)
+	}
 }

@@ -1,14 +1,8 @@
 import Foundation
 
-struct DeferredEvents: Sendable {
-	var exposures: [Exposure] = []
-	var goals: [Goal] = []
-	var count: Int { exposures.count + goals.count }
-
-	mutating func append(_ events: DeferredEvents) {
-		exposures += events.exposures
-		goals += events.goals
-	}
+enum DeferredEvent: Sendable {
+	case exposure(Exposure)
+	case goal(Goal)
 }
 
 struct PublishBatches {
@@ -20,17 +14,17 @@ struct PublishBatches {
 	private var start = 0
 	private var limit: Int
 	private let maxEvents: Int
-	private var deferred: DeferredEvents
-	private var rejected = DeferredEvents()
+	private var deferred: ArraySlice<DeferredEvent>
+	private var rejected: [DeferredEvent] = []
 	private var retrying = false
 	private var remoteFailure: ABsmartlyError?
 	private var remainingAttempts = 32
 	private var consecutiveRejections = 0
 	private var failure: ABsmartlyError?
 
-	init(_ event: PublishEvent, deferred: DeferredEvents, preserveAttributeFloatSyntax: Bool) {
+	init(_ event: PublishEvent, deferred: [DeferredEvent], preserveAttributeFloatSyntax: Bool) {
 		self.event = event
-		self.deferred = deferred
+		self.deferred = deferred[...]
 		self.preserveAttributeFloatSyntax = preserveAttributeFloatSyntax
 		maxEvents = max(1, 9000 / max(1, event.units.count))
 		limit = maxEvents
@@ -46,12 +40,34 @@ struct PublishBatches {
 		return batch
 	}
 
-	var pending: (fresh: DeferredEvents, deferred: DeferredEvents) {
+	var pending: (exposures: [Exposure], goals: [Goal], deferred: [DeferredEvent]) {
 		let part = batch(start..<total)
-		let remaining = DeferredEvents(exposures: part.exposures, goals: part.goals)
-		var later = retrying ? remaining : deferred
-		later.append(rejected)
-		return (retrying ? DeferredEvents() : remaining, later)
+		var later: [DeferredEvent] = []
+		if retrying {
+			later += part.exposures.map(DeferredEvent.exposure)
+			later += part.goals.map(DeferredEvent.goal)
+		}
+		later += deferred
+		later += rejected
+		return (retrying ? [] : part.exposures, retrying ? [] : part.goals, later)
+	}
+
+	private mutating func loadDeferred() {
+		event.exposures = []
+		event.goals = []
+		retrying = true
+		start = 0
+		limit = maxEvents
+		while let item = deferred.first {
+			switch item {
+			case .exposure(let exposure):
+				if !event.goals.isEmpty { return }
+				event.exposures.append(exposure)
+			case .goal(let goal):
+				event.goals.append(goal)
+			}
+			deferred.removeFirst()
+		}
 	}
 
 	private func encode(_ batch: PublishEvent) throws -> Data {
@@ -82,15 +98,8 @@ struct PublishBatches {
 
 	mutating func next() throws(ABsmartlyError) -> (PublishEvent, Data)? {
 		do {
-			while start < total || deferred.count > 0 {
-				if start == total {
-					event.exposures = deferred.exposures
-					event.goals = deferred.goals
-					deferred = DeferredEvents()
-					retrying = true
-					start = 0
-					limit = maxEvents
-				}
+			while start < total || !deferred.isEmpty {
+				if start == total { loadDeferred() }
 				if let error = remoteFailure {
 					guard remainingAttempts > 0 else { throw error }
 					remainingAttempts -= 1
@@ -126,8 +135,8 @@ struct PublishBatches {
 			return
 		}
 		failure = error
-		rejected.exposures += batch.exposures
-		rejected.goals += batch.goals
+		if let exposure = batch.exposures.first { rejected.append(.exposure(exposure)) }
+		if let goal = batch.goals.first { rejected.append(.goal(goal)) }
 		start += 1
 		if remote {
 			consecutiveRejections += 1
