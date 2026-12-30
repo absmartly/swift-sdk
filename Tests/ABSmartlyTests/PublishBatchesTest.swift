@@ -240,4 +240,43 @@ final class PublishBatchesTest: XCTestCase {
 			}
 		}
 	}
+
+	func testRetainsExposuresWhileRejectedGoalsKeepArriving() throws {
+		let context = try makeContext()
+		rejectBad = true
+		for round in 0..<7 {
+			let name = "visible-\(round)"
+			context.setOverride(experimentName: name, variant: 1)
+			_ = context.getTreatment(name)
+			context.track("bad1")
+			context.track("bad2")
+			XCTAssertThrowsError(try settle(context.publish()))
+			let accepted = try bodies.flatMap { body -> [String] in
+				guard body.range(of: Data(#""bad"#.utf8)) == nil else { return [] }
+				let data = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+				let exposures = try XCTUnwrap(data["exposures"] as? [[String: Any]])
+				return exposures.compactMap { $0["name"] as? String }
+			}
+			XCTAssertEqual(Int(context.getPendingCount()) + accepted.count, 3 * (round + 1))
+			if round.isMultiple(of: 2) {
+				XCTAssertEqual(accepted, (0...round).map { "visible-\($0)" })
+			}
+		}
+	}
+
+	func testSendsHeldExposuresAfterTheLastRetryRecovers() throws {
+		let context = try makeContext()
+		context.track("retry")
+		statuses = [413]
+		XCTAssertThrowsError(try settle(context.publish()))
+		context.setOverride(experimentName: "visible", variant: 1)
+		_ = context.getTreatment("visible")
+		context.track("fresh")
+		try settle(context.publish())
+		XCTAssertEqual(context.getPendingCount(), 0)
+		let accepted = bodies.dropFirst()
+		for value in ["retry", "fresh", "visible"] {
+			XCTAssertEqual(accepted.filter { $0.range(of: Data(value.utf8)) != nil }.count, 1)
+		}
+	}
 }
