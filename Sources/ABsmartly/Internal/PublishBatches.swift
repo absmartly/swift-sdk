@@ -24,7 +24,7 @@ struct PublishBatches {
 	private var consecutiveRejections = 0
 	private var failure: ABsmartlyError?
 
-	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool, preserveAttributeFloatSyntax: Bool) {
+	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool?, preserveAttributeFloatSyntax: Bool) {
 		self.event = event
 		self.deferred = deferred[...]
 		self.preserveAttributeFloatSyntax = preserveAttributeFloatSyntax
@@ -37,10 +37,10 @@ struct PublishBatches {
 			case .goal(let goal): item.goals = [goal]
 			}
 			leading = item
-			if goalsFirst && !event.goals.isEmpty {
-				heldExposures = event.exposures
-				self.event.exposures = []
-			}
+		}
+		if (goalsFirst ?? !deferred.isEmpty) && !event.goals.isEmpty {
+			heldExposures = event.exposures
+			self.event.exposures = []
 		}
 	}
 

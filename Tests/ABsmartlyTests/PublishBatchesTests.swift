@@ -351,4 +351,69 @@ import Testing
 		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["visible"])
 		#expect(context.pendingEventCount == 2)
 	}
+
+	private static func eventNames(_ body: Data) throws -> [String] {
+		let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+		return ["exposures", "goals"].flatMap { key in
+			(object?[key] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+		}
+	}
+
+	@Test(arguments: [63, 64])
+	func prioritizesWaitingEventsAfterBatchOnlyRejections(initial: Int) async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		let replenish = initial == 63 ? 27 : 26
+		var tracked: [String] = []
+		var delivered: [String] = []
+		for round in 0..<6 {
+			for i in 0..<(round == 0 ? initial : replenish) {
+				let name = "e-\(round)-\(i)"
+				context.setOverride(1, for: name)
+				_ = context.treatment(for: name)
+				tracked.append(name)
+			}
+			let newGoals = [1, 0, 0, 64, 27, 27][round]
+			for i in 0..<newGoals {
+				let name = "g-\(round)-\(i)"
+				context.track(name)
+				tracked.append(name)
+			}
+			if round == 1 && initial == 64 {
+				env.transport.enqueue(status: 401)
+				await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+			}
+			let start = env.publishCount
+			for _ in 0..<(round == 1 ? 34 : 33) {
+				env.transport.enqueue { request in
+					let names = try Self.eventNames(request.body ?? Data())
+					return HTTPResponse(statusCode: names.count == 1 ? 200 : 413, body: Data())
+				}
+			}
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+			let requests = try env.transport.publishes.dropFirst(start).map { try Self.eventNames($0.body ?? Data()) }
+			let accepted = requests.filter { $0.count == 1 }.flatMap { $0 }
+			#expect(requests.drop(while: { $0.count == 1 }).count == 33)
+			if round == 0 {
+				#expect(requests.first == tracked)
+				#expect(accepted == Array(tracked.prefix(replenish)))
+			} else if round == 1 {
+				#expect(accepted.first == "g-0-0")
+			} else if round == 4 {
+				#expect(accepted.first == "g-3-0")
+			} else if round == 5 {
+				#expect(accepted.first?.hasPrefix("e-") == true)
+			}
+			delivered += accepted
+			#expect(Set(delivered).count == delivered.count)
+			#expect(context.pendingEventCount == tracked.count - delivered.count)
+		}
+		let beforeDrain = env.publishCount
+		try await context.publish()
+		let drained = try env.transport.publishes.dropFirst(beforeDrain).flatMap {
+			try Self.eventNames($0.body ?? Data())
+		}
+		#expect((delivered + drained).sorted() == tracked.sorted())
+		#expect(context.pendingEventCount == 0)
+	}
 }

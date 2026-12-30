@@ -405,6 +405,7 @@ public final class Context: Sendable {
 			let goals = state.goals
 			let deferred = state.deferred
 			let goalsFirst = state.goalsFirst
+			state.goalsFirst = nil
 			state.deferred = []
 			state.exposures = []
 			state.goals = []
@@ -430,7 +431,7 @@ public final class Context: Sendable {
 	}
 
 	private func send(
-		_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool, id: Int,
+		_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool?, id: Int,
 		preserveAttributeFloatSyntax: Bool
 	) async -> Result<Void, ABsmartlyError> {
 		let result: Result<Void, ABsmartlyError>
@@ -456,6 +457,8 @@ public final class Context: Sendable {
 					state.goalsFirst = true
 				} else if !pending.exposures.isEmpty && pending.goals.count < event.goals.count {
 					state.goalsFirst = false
+				} else if state.goalsFirst == nil {
+					state.goalsFirst = goalsFirst
 				}
 				state.exposures.insert(contentsOf: pending.exposures, at: 0)
 				state.goals.insert(contentsOf: pending.goals, at: 0)
