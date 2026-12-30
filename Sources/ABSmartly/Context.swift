@@ -86,6 +86,7 @@ public final class Context {
 	private var exposures: [Exposure] = []
 	private var achievements: [GoalAchievement] = []
 	private var deferred: [DeferredEvent] = []
+	private var goalsFirst = false
 
 	private var publishDelay: TimeInterval = 0
 	private var refreshInterval: TimeInterval = 0
@@ -974,6 +975,7 @@ public final class Context {
 				var localExposures: [Exposure] = []
 				var localAchievements: [GoalAchievement] = []
 				var localDeferred: [DeferredEvent] = []
+				var localGoalsFirst = false
 				var localUnits: [Unit] = []
 				var localAttributes: [Attribute] = []
 				var publishId: UInt = 0
@@ -1006,6 +1008,12 @@ public final class Context {
 						}
 
 						localDeferred = deferred
+						localGoalsFirst = goalsFirst
+						if !deferred.isEmpty && !localAchievements.isEmpty && !localExposures.isEmpty {
+							goalsFirst.toggle()
+						} else {
+							goalsFirst = true
+						}
 						deferred = []
 						pendingCount.store(0, ordering: .releasing)
 
@@ -1048,7 +1056,7 @@ public final class Context {
 					let batches: PublishBatches?
 					let send: Promise<Void>
 					if let client = (handler as? DefaultContextEventHandler)?.defaultClient {
-						let queue = PublishBatches(event, deferred: localDeferred)
+						let queue = PublishBatches(event, deferred: localDeferred, goalsFirst: localGoalsFirst)
 						batches = queue
 						send = queue.publish(using: client) { [self] batch in
 							self.deliverOnMain { self.logEvent(event: .publish(event: batch)) }
@@ -1059,7 +1067,8 @@ public final class Context {
 							self.deliverOnMain { self.logEvent(event: .publish(event: event)) }
 						}
 					}
-					let publishPromise = send.recover(on: DispatchQueue.global(), policy: .allErrors) { [self] error -> Promise<Void> in
+					let publishPromise = send.recover(on: DispatchQueue.global(), policy: .allErrors) {
+						[self] error -> Promise<Void> in
 						// .allErrors: a cancelled publish must re-queue its events too, or they are lost
 						// and close() never settles.
 						let pending = batches?.pending

@@ -18,12 +18,13 @@ final class PublishBatches {
 	private var rejected: [DeferredEvent] = []
 	private var retrying = false
 	private var leading: PublishEvent?
+	private var heldExposures: [Exposure] = []
 	private var remoteFailure: Error?
 	private var remainingAttempts = 32
 	private var consecutiveRejections = 0
 	private var failure: Error?
 
-	init(_ event: PublishEvent, deferred: [DeferredEvent]) {
+	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool) {
 		self.event = event
 		self.deferred = deferred[...]
 		maxEvents = max(1, 9000 / max(1, event.units.count))
@@ -35,6 +36,10 @@ final class PublishBatches {
 			case .goal(let goal): item.goals = [goal]
 			}
 			leading = item
+			if goalsFirst && !event.goals.isEmpty {
+				heldExposures = event.exposures
+				self.event.exposures = []
+			}
 		}
 	}
 
@@ -57,15 +62,21 @@ final class PublishBatches {
 		}
 		later += deferred
 		later += rejected
-		return (retrying ? [] : part.exposures, retrying ? [] : part.goals, later)
+		return (retrying ? [] : heldExposures + part.exposures, retrying ? [] : part.goals, later)
 	}
 
-	private func loadDeferred() {
+	private func loadNextGroup() {
+		start = 0
+		limit = maxEvents
+		if !heldExposures.isEmpty {
+			event.exposures = heldExposures
+			heldExposures = []
+			event.goals = []
+			return
+		}
 		event.exposures = []
 		event.goals = []
 		retrying = true
-		start = 0
-		limit = maxEvents
 		while let item = deferred.first {
 			switch item {
 			case .exposure(let exposure):
@@ -100,8 +111,8 @@ final class PublishBatches {
 	}
 
 	private func next() throws -> (PublishEvent, Data)? {
-		while start < total || !deferred.isEmpty {
-			if start == total { loadDeferred() }
+		while start < total || !heldExposures.isEmpty || !deferred.isEmpty {
+			if start == total { loadNextGroup() }
 			if let error = remoteFailure {
 				guard remainingAttempts > 0 else { throw error }
 				remainingAttempts -= 1

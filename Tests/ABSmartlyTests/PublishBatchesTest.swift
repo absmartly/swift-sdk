@@ -15,16 +15,18 @@ final class PublishBatchesTest: XCTestCase {
 		config.publishDelay = -1
 		config.setUnits(units: ["user_id": "1", "session_id": "2"])
 		let client = try DefaultClient(
-			config: ClientConfig(apiKey: "test", application: "app", endpoint: "https://localhost", environment: "test"),
+			config: ClientConfig(
+				apiKey: "test", application: "app", endpoint: "https://localhost", environment: "test"),
 			httpClient: http)
 		http.putUrlQueryHeadersBodyClosure = { [unowned self] _, _, _, body in
 			self.onPut?()
 			if self.rejectBad && body?.range(of: Data(#""bad"#.utf8)) != nil {
 				self.statuses.append(413)
 			}
-			return .value(DefaultHTTPResponse(
-				status: self.statuses.isEmpty ? 200 : self.statuses.removeFirst(), statusMessage: "response",
-				contentType: "text/html", content: Data("<html/>".utf8)))
+			return .value(
+				DefaultHTTPResponse(
+					status: self.statuses.isEmpty ? 200 : self.statuses.removeFirst(), statusMessage: "response",
+					contentType: "text/html", content: Data("<html/>".utf8)))
 		}
 		return Context(
 			config: config, clock: FixedClock(1_620_000_000_000), scheduler: SchedulerMock(),
@@ -210,5 +212,32 @@ final class PublishBatchesTest: XCTestCase {
 		let accepted = try names().dropFirst().filter { !$0.contains("bad") }.flatMap { $0 }
 		XCTAssertEqual(accepted, ["recover", "fresh", "fresh", "fresh"])
 		XCTAssertEqual(context.getPendingCount(), 6)
+	}
+
+	func testDeliversGoalsWhileRejectedExposuresKeepArriving() throws {
+		rejectBad = true
+		for count in [1, 2] {
+			let context = try makeContext()
+			let start = bodies.count
+			for round in 0..<6 {
+				for i in 0..<count {
+					let name = "bad-\(round)-\(i)"
+					context.setOverride(experimentName: name, variant: 1)
+					_ = context.getTreatment(name)
+				}
+				context.track("goal-\(round)")
+				XCTAssertThrowsError(try settle(context.publish()))
+				if !round.isMultiple(of: 2) {
+					let accepted = try bodies.dropFirst(start).flatMap { body -> [String] in
+						guard body.range(of: Data(#""bad"#.utf8)) == nil else { return [] }
+						let data = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+						let goals = try XCTUnwrap(data["goals"] as? [[String: Any]])
+						return goals.compactMap { $0["name"] as? String }
+					}
+					XCTAssertEqual(accepted, (0...round).map { "goal-\($0)" })
+					XCTAssertEqual(Int(context.getPendingCount()), count * (round + 1))
+				}
+			}
+		}
 	}
 }
