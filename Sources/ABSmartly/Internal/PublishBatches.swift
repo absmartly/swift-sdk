@@ -1,6 +1,17 @@
 import Foundation
 import PromiseKit
 
+struct DeferredEvents {
+	var exposures: [Exposure] = []
+	var goals: [GoalAchievement] = []
+	var count: Int { exposures.count + goals.count }
+
+	mutating func append(_ events: DeferredEvents) {
+		exposures += events.exposures
+		goals += events.goals
+	}
+}
+
 final class PublishBatches {
 	private static let targetBytes = 9 * 1024 * 1024
 	private static let maxBytes = 10 * 1024 * 1024
@@ -9,13 +20,17 @@ final class PublishBatches {
 	private var start = 0
 	private var limit: Int
 	private let maxEvents: Int
-	private var rejectedExposures: [Exposure] = []
-	private var rejectedGoals: [GoalAchievement] = []
+	private var deferred: DeferredEvents
+	private var rejected = DeferredEvents()
+	private var retrying = false
+	private var remoteFailure: Error?
+	private var remainingAttempts = 32
 	private var consecutiveRejections = 0
 	private var failure: Error?
 
-	init(_ event: PublishEvent) {
+	init(_ event: PublishEvent, deferred: DeferredEvents) {
 		self.event = event
+		self.deferred = deferred
 		maxEvents = max(1, 9000 / max(1, event.units.count))
 		limit = maxEvents
 	}
@@ -30,11 +45,12 @@ final class PublishBatches {
 		return batch
 	}
 
-	var pending: PublishEvent {
-		let remaining = batch(start..<total)
-		remaining.exposures.insert(contentsOf: rejectedExposures, at: 0)
-		remaining.goals.insert(contentsOf: rejectedGoals, at: 0)
-		return remaining
+	var pending: (fresh: DeferredEvents, deferred: DeferredEvents) {
+		let part = batch(start..<total)
+		let remaining = DeferredEvents(exposures: part.exposures, goals: part.goals)
+		var later = retrying ? remaining : deferred
+		later.append(rejected)
+		return (retrying ? DeferredEvents() : remaining, later)
 	}
 
 	private func nextEnd() throws -> Int {
@@ -59,7 +75,19 @@ final class PublishBatches {
 	}
 
 	private func next() throws -> (PublishEvent, Data)? {
-		while start < total {
+		while start < total || deferred.count > 0 {
+			if start == total {
+				event.exposures = deferred.exposures
+				event.goals = deferred.goals
+				deferred = DeferredEvents()
+				retrying = true
+				start = 0
+				limit = maxEvents
+			}
+			if let error = remoteFailure {
+				guard remainingAttempts > 0 else { throw error }
+				remainingAttempts -= 1
+			}
 			let end = try nextEnd()
 			let part = batch(start..<end)
 			let body = try JSONEncoder().encode(part)
@@ -111,14 +139,15 @@ final class PublishBatches {
 	}
 
 	private func reject(_ batch: PublishEvent, error: Error, remote: Bool = true) throws {
+		if remote { remoteFailure = error }
 		let count = batch.exposures.count + batch.goals.count
 		if count > 1 {
 			limit = (count + 1) / 2
 			return
 		}
 		failure = error
-		rejectedExposures += batch.exposures
-		rejectedGoals += batch.goals
+		rejected.exposures += batch.exposures
+		rejected.goals += batch.goals
 		start += 1
 		if remote {
 			consecutiveRejections += 1

@@ -6,6 +6,7 @@ import XCTest
 
 final class PublishBatchesTest: XCTestCase {
 	private let http = HTTPClientMock()
+	private var rejectBad = false
 	private var statuses: [Int] = []
 	private var onPut: (() -> Void)?
 
@@ -16,8 +17,11 @@ final class PublishBatchesTest: XCTestCase {
 		let client = try DefaultClient(
 			config: ClientConfig(apiKey: "test", application: "app", endpoint: "https://localhost", environment: "test"),
 			httpClient: http)
-		http.putUrlQueryHeadersBodyClosure = { [unowned self] _, _, _, _ in
+		http.putUrlQueryHeadersBodyClosure = { [unowned self] _, _, _, body in
 			self.onPut?()
+			if self.rejectBad && body?.range(of: Data(#""bad""#.utf8)) != nil {
+				self.statuses.append(413)
+			}
 			return .value(DefaultHTTPResponse(
 				status: self.statuses.isEmpty ? 200 : self.statuses.removeFirst(), statusMessage: "response",
 				contentType: "text/html", content: Data("<html/>".utf8)))
@@ -100,7 +104,7 @@ final class PublishBatchesTest: XCTestCase {
 		XCTAssertEqual(context.getPendingCount(), 8)
 		statuses = []
 		try settle(context.publish())
-		XCTAssertEqual(try names().last?.count, 8)
+		XCTAssertEqual(try names().dropFirst(5).flatMap { $0 }.count, 8)
 	}
 
 	func testLargeSingleGoalPastAnOversizedOne() throws {
@@ -113,5 +117,52 @@ final class PublishBatchesTest: XCTestCase {
 		XCTAssertEqual(try names(), [["large"]])
 		let size = try XCTUnwrap(bodies.first?.count)
 		XCTAssertTrue(size > 9 * mib && size <= 10 * mib)
+	}
+
+	func testRetainsRejectedExposureAfterAcceptingGoal() throws {
+		let context = try makeContext()
+		context.setOverride(experimentName: "example", variant: 1)
+		_ = context.getTreatment("example")
+		context.track("ok")
+		statuses = [413, 413]
+		XCTAssertThrowsError(try settle(context.publish()))
+		XCTAssertEqual(context.getPendingCount(), 1)
+		XCTAssertEqual(bodies.count, 3)
+		XCTAssertNotNil(bodies.last?.range(of: Data(#""ok""#.utf8)))
+		try settle(context.publish())
+		XCTAssertNotNil(bodies.last?.range(of: Data(#""example""#.utf8)))
+		XCTAssertNil(bodies.last?.range(of: Data(#""ok""#.utf8)))
+		XCTAssertEqual(context.getPendingCount(), 0)
+	}
+
+	func testDefersRejectedPairsBehindUntriedAndNewGoals() throws {
+		let context = try makeContext()
+		rejectBad = true
+		for name in ["bad", "bad", "ok"] { context.track(name) }
+		XCTAssertThrowsError(try settle(context.publish()))
+		context.track("later")
+		XCTAssertThrowsError(try settle(context.publish()))
+		XCTAssertEqual(try names().filter { !$0.contains("bad") }, [["ok", "later"]])
+		XCTAssertEqual(context.getPendingCount(), 2)
+	}
+
+	func testCapsRecoveryEvenWithInterleavedSuccesses() throws {
+		let context = try makeContext()
+		rejectBad = true
+		for index in 0..<1000 { context.track(index.isMultiple(of: 2) ? "bad" : "ok") }
+		XCTAssertThrowsError(try settle(context.publish()))
+		let accepted = try names().filter { !$0.contains("bad") }.flatMap { $0 }
+		XCTAssertFalse(accepted.isEmpty)
+		XCTAssertLessThanOrEqual(bodies.count, 33)
+		XCTAssertEqual(Int(context.getPendingCount()) + accepted.count, 1000)
+	}
+
+	func testIncludesSharedAttributesInNineMiBTarget() throws {
+		let context = try makeContext()
+		context.setAttribute(name: "text", value: JSON(String(repeating: "x", count: 9 * 1024 * 1024)))
+		context.track("a")
+		context.track("b")
+		try settle(context.publish())
+		XCTAssertEqual(try names(), [["a"], ["b"]])
 	}
 }

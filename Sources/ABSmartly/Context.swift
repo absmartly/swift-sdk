@@ -85,6 +85,7 @@ public final class Context {
 	private var nextPublishId: UInt = 0
 	private var exposures: [Exposure] = []
 	private var achievements: [GoalAchievement] = []
+	private var deferred = DeferredEvents()
 
 	private var publishDelay: TimeInterval = 0
 	private var refreshInterval: TimeInterval = 0
@@ -825,7 +826,8 @@ public final class Context {
 				if previousState == Context.failedState {
 					self.assignmentCache = [:]
 					self.dataGeneration += 1
-					let dropped = self.exposures.count
+					let dropped = self.exposures.count + self.deferred.exposures.count
+					self.deferred.exposures = []
 					self.exposures = []
 					if dropped > 0 {
 						self.pendingCount.wrappingDecrement(by: UInt(dropped), ordering: .releasing)
@@ -967,6 +969,7 @@ public final class Context {
 			if eventCount > 0 {
 				var localExposures: [Exposure] = []
 				var localAchievements: [GoalAchievement] = []
+				var localDeferred = DeferredEvents()
 				var localUnits: [Unit] = []
 				var localAttributes: [Attribute] = []
 				var publishId: UInt = 0
@@ -981,6 +984,7 @@ public final class Context {
 					if isFailed() {
 						exposures = []
 						achievements = []
+						deferred = DeferredEvents()
 						pendingCount.store(0, ordering: .releasing)
 						return Promise<Void>.value(())
 					}
@@ -997,6 +1001,8 @@ public final class Context {
 							achievements = []
 						}
 
+						localDeferred = deferred
+						deferred = DeferredEvents()
 						pendingCount.store(0, ordering: .releasing)
 
 						// Register the close barrier in the same critical section that drains the
@@ -1038,7 +1044,7 @@ public final class Context {
 					let batches: PublishBatches?
 					let send: Promise<Void>
 					if let client = (handler as? DefaultContextEventHandler)?.defaultClient {
-						let queue = PublishBatches(event)
+						let queue = PublishBatches(event, deferred: localDeferred)
 						batches = queue
 						send = queue.publish(using: client) { [self] batch in
 							self.deliverOnMain { self.logEvent(event: .publish(event: batch)) }
@@ -1053,13 +1059,15 @@ public final class Context {
 						// .allErrors: a cancelled publish must re-queue its events too, or they are lost
 						// and close() never settles.
 						let pending = batches?.pending
-						let remainingExposures = pending?.exposures ?? localExposures
-						let remainingGoals = pending?.goals ?? localAchievements
+						let remainingExposures = pending?.fresh.exposures ?? localExposures
+						let remainingGoals = pending?.fresh.goals ?? localAchievements
 						self.eventLock.lock()
 						self.exposures.insert(contentsOf: remainingExposures, at: 0)
 						self.achievements.insert(contentsOf: remainingGoals, at: 0)
-						self.pendingCount.wrappingIncrement(
-							by: UInt(remainingExposures.count + remainingGoals.count), ordering: .releasing)
+						let later = pending?.deferred ?? localDeferred
+						self.deferred.append(later)
+						let count = remainingExposures.count + remainingGoals.count + later.count
+						self.pendingCount.wrappingIncrement(by: UInt(count), ordering: .releasing)
 						self.eventLock.unlock()
 
 						Logger.error("Publish failed: \(error.safeLocalizedDescription)")
@@ -1092,6 +1100,7 @@ public final class Context {
 
 			exposures = []
 			achievements = []
+			deferred = DeferredEvents()
 			pendingCount.store(0, ordering: .releasing)
 		}
 
