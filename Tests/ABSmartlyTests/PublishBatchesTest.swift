@@ -264,6 +264,36 @@ final class PublishBatchesTest: XCTestCase {
 		}
 	}
 
+	func testReturnsPriorityToGoalsWhenTheRejectedEventTypeChanges() throws {
+		let context = try makeContext()
+		rejectBad = true
+		for round in 0..<2 {
+			let name = "visible-\(round)"
+			context.setOverride(experimentName: name, variant: 1)
+			_ = context.getTreatment(name)
+			context.track("bad1")
+			context.track("bad2")
+			XCTAssertThrowsError(try settle(context.publish()))
+		}
+		for round in 0..<4 {
+			for i in 0..<2 {
+				let name = "bad-\(round)-\(i)"
+				context.setOverride(experimentName: name, variant: 1)
+				_ = context.getTreatment(name)
+			}
+			context.track("goal-\(round)")
+			XCTAssertThrowsError(try settle(context.publish()))
+		}
+		let accepted = try bodies.flatMap { body -> [String] in
+			guard body.range(of: Data(#""bad"#.utf8)) == nil else { return [] }
+			let data = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+			let goals = data["goals"] as? [[String: Any]] ?? []
+			return goals.compactMap { $0["name"] as? String }
+		}
+		XCTAssertEqual(accepted, ["goal-0", "goal-1", "goal-2", "goal-3"])
+		XCTAssertEqual(context.getPendingCount(), 12)
+	}
+
 	func testSendsHeldExposuresAfterTheLastRetryRecovers() throws {
 		let context = try makeContext()
 		context.track("retry")
