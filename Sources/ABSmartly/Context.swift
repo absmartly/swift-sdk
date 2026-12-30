@@ -86,7 +86,7 @@ public final class Context {
 	private var exposures: [Exposure] = []
 	private var achievements: [GoalAchievement] = []
 	private var deferred: [DeferredEvent] = []
-	private var goalsFirst = true
+	private var goalsFirst: Bool?
 
 	private var publishDelay: TimeInterval = 0
 	private var refreshInterval: TimeInterval = 0
@@ -975,7 +975,7 @@ public final class Context {
 				var localExposures: [Exposure] = []
 				var localAchievements: [GoalAchievement] = []
 				var localDeferred: [DeferredEvent] = []
-				var localGoalsFirst = false
+				var localGoalsFirst: Bool?
 				var localUnits: [Unit] = []
 				var localAttributes: [Attribute] = []
 				var publishId: UInt = 0
@@ -1009,6 +1009,7 @@ public final class Context {
 
 						localDeferred = deferred
 						localGoalsFirst = goalsFirst
+						goalsFirst = nil
 						deferred = []
 						pendingCount.store(0, ordering: .releasing)
 
@@ -1074,6 +1075,8 @@ public final class Context {
 							self.goalsFirst = true
 						} else if !remainingExposures.isEmpty && remainingGoals.count < localAchievements.count {
 							self.goalsFirst = false
+						} else if self.goalsFirst == nil {
+							self.goalsFirst = localGoalsFirst
 						}
 						self.exposures.insert(contentsOf: remainingExposures, at: 0)
 						self.achievements.insert(contentsOf: remainingGoals, at: 0)

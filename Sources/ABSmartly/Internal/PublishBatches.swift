@@ -24,7 +24,7 @@ final class PublishBatches {
 	private var consecutiveRejections = 0
 	private var failure: Error?
 
-	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool) {
+	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool?) {
 		self.event = event
 		self.deferred = deferred[...]
 		maxEvents = max(1, 9000 / max(1, event.units.count))
@@ -36,10 +36,10 @@ final class PublishBatches {
 			case .goal(let goal): item.goals = [goal]
 			}
 			leading = item
-			if goalsFirst && !event.goals.isEmpty {
-				heldExposures = event.exposures
-				self.event.exposures = []
-			}
+		}
+		if (goalsFirst ?? !deferred.isEmpty) && !event.goals.isEmpty {
+			heldExposures = event.exposures
+			self.event.exposures = []
 		}
 	}
 

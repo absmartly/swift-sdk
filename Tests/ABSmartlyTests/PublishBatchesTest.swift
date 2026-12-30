@@ -351,4 +351,75 @@ final class PublishBatchesTest: XCTestCase {
 		XCTAssertNotNil(accepted.first?.range(of: Data("visible".utf8)))
 		XCTAssertEqual(context.getPendingCount(), 2)
 	}
+
+	private static func eventNames(_ body: Data) throws -> [String] {
+		let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+		return ["exposures", "goals"].flatMap { key in
+			(object?[key] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+		}
+	}
+
+	func testPrioritizesWaitingEventsAfterBatchOnlyRejections() throws {
+		for initial in [63, 64] {
+			try checkBatchOnlyRejections(initial: initial)
+		}
+	}
+
+	private func checkBatchOnlyRejections(initial: Int) throws {
+		let context = try makeContext()
+		onPut = { [unowned self] in
+			guard let body = self.bodies.last, let names = try? Self.eventNames(body) else {
+				return XCTFail("Missing publish body")
+			}
+			self.statuses.append(names.count == 1 ? 200 : 413)
+		}
+		let replenish = initial == 63 ? 27 : 26
+		var tracked: [String] = []
+		var delivered: [String] = []
+		for round in 0..<6 {
+			for i in 0..<(round == 0 ? initial : replenish) {
+				let name = "e-\(round)-\(i)"
+				context.setOverride(experimentName: name, variant: 1)
+				_ = context.getTreatment(name)
+				tracked.append(name)
+			}
+			let newGoals = [1, 0, 0, 64, 27, 27][round]
+			for i in 0..<newGoals {
+				let name = "g-\(round)-\(i)"
+				context.track(name)
+				tracked.append(name)
+			}
+			if round == 1 && initial == 64 {
+				let respond = onPut
+				onPut = nil
+				statuses = [401]
+				XCTAssertThrowsError(try settle(context.publish()))
+				onPut = respond
+			}
+			let start = bodies.count
+			XCTAssertThrowsError(try settle(context.publish()))
+			let requests = try bodies.dropFirst(start).map(Self.eventNames)
+			let accepted = requests.filter { $0.count == 1 }.flatMap { $0 }
+			XCTAssertEqual(requests.drop(while: { $0.count == 1 }).count, 33)
+			if round == 0 {
+				XCTAssertEqual(requests.first, tracked)
+				XCTAssertEqual(accepted, Array(tracked.prefix(replenish)))
+			} else if round == 1 {
+				XCTAssertEqual(accepted.first, "g-0-0")
+			} else if round == 4 {
+				XCTAssertEqual(accepted.first, "g-3-0")
+			} else if round == 5 {
+				XCTAssertEqual(accepted.first?.hasPrefix("e-"), true)
+			}
+			delivered += accepted
+			XCTAssertEqual(Set(delivered).count, delivered.count)
+			XCTAssertEqual(Int(context.getPendingCount()), tracked.count - delivered.count)
+		}
+		onPut = nil
+		let beforeDrain = bodies.count
+		try settle(context.publish())
+		let drained = try bodies.dropFirst(beforeDrain).flatMap(Self.eventNames)
+		XCTAssertEqual((delivered + drained).sorted(), tracked.sorted())
+		XCTAssertEqual(context.getPendingCount(), 0)
+	}
 }
