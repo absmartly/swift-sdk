@@ -279,4 +279,46 @@ final class PublishBatchesTest: XCTestCase {
 			XCTAssertEqual(accepted.filter { $0.range(of: Data(value.utf8)) != nil }.count, 1)
 		}
 	}
+
+	func testOverlappingPublishesDoNotResetTheWaitingExposuresTurn() throws {
+		let context = try makeContext()
+		rejectBad = true
+		context.track("bad")
+		XCTAssertThrowsError(try settle(context.publish()))
+		context.setOverride(experimentName: "visible", variant: 1)
+		_ = context.getTreatment("visible")
+		for _ in 0..<2 {
+			context.track("bad")
+			var nested: Promise<Void>?
+			onPut = { [weak self] in
+				self?.onPut = nil
+				context.track("concurrent")
+				nested = context.publish()
+			}
+			XCTAssertThrowsError(try settle(context.publish()))
+			try settle(XCTUnwrap(nested))
+		}
+		let accepted = bodies.filter { $0.range(of: Data(#""bad"#.utf8)) == nil }
+		XCTAssertEqual(accepted.filter { $0.range(of: Data("visible".utf8)) != nil }.count, 1)
+		XCTAssertEqual(accepted.filter { $0.range(of: Data("concurrent".utf8)) != nil }.count, 2)
+		XCTAssertEqual(context.getPendingCount(), 3)
+	}
+
+	func testInterruptionDoesNotUseUpTheWaitingGoalsTurn() throws {
+		let context = try makeContext()
+		context.track("bad")
+		statuses = [413]
+		XCTAssertThrowsError(try settle(context.publish()))
+		context.setOverride(experimentName: "bad-exposure", variant: 1)
+		_ = context.getTreatment("bad-exposure")
+		context.track("visible")
+		statuses = [401]
+		XCTAssertThrowsError(try settle(context.publish()))
+		rejectBad = true
+		XCTAssertThrowsError(try settle(context.publish()))
+		let accepted = bodies.filter { $0.range(of: Data(#""bad"#.utf8)) == nil }
+		XCTAssertEqual(accepted.count, 1)
+		XCTAssertNotNil(accepted.first?.range(of: Data("visible".utf8)))
+		XCTAssertEqual(context.getPendingCount(), 2)
+	}
 }

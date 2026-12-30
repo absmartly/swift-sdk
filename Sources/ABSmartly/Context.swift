@@ -86,7 +86,7 @@ public final class Context {
 	private var exposures: [Exposure] = []
 	private var achievements: [GoalAchievement] = []
 	private var deferred: [DeferredEvent] = []
-	private var goalsFirst = false
+	private var goalsFirst = true
 
 	private var publishDelay: TimeInterval = 0
 	private var refreshInterval: TimeInterval = 0
@@ -1009,11 +1009,6 @@ public final class Context {
 
 						localDeferred = deferred
 						localGoalsFirst = goalsFirst
-						if !deferred.isEmpty && !localAchievements.isEmpty && !localExposures.isEmpty {
-							goalsFirst.toggle()
-						} else {
-							goalsFirst = true
-						}
 						deferred = []
 						pendingCount.store(0, ordering: .releasing)
 
@@ -1075,6 +1070,11 @@ public final class Context {
 						let remainingExposures = pending?.exposures ?? localExposures
 						let remainingGoals = pending?.goals ?? localAchievements
 						self.eventLock.lock()
+						if !remainingGoals.isEmpty && remainingExposures.count < localExposures.count {
+							self.goalsFirst = true
+						} else if !remainingExposures.isEmpty && remainingGoals.count < localAchievements.count {
+							self.goalsFirst = false
+						}
 						self.exposures.insert(contentsOf: remainingExposures, at: 0)
 						self.achievements.insert(contentsOf: remainingGoals, at: 0)
 						let later = pending?.deferred ?? localDeferred
