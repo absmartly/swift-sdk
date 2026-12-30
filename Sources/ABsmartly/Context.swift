@@ -395,6 +395,7 @@ public final class Context: Sendable {
 			if state.failed {
 				state.exposures = []
 				state.goals = []
+				state.deferred = DeferredEvents()
 				state.pendingCount = 0
 				return nil
 			}
@@ -402,6 +403,8 @@ public final class Context: Sendable {
 
 			let exposures = state.exposures
 			let goals = state.goals
+			let deferred = state.deferred
+			state.deferred = DeferredEvents()
 			state.exposures = []
 			state.goals = []
 			state.pendingCount = 0
@@ -415,7 +418,8 @@ public final class Context: Sendable {
 			// sees either the queued events or the publish in flight.
 			let preserveAttributeFloatSyntax = state.preserveAttributeFloatSyntax
 			let task = Task { [self] in
-				await self.send(event, id: id, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
+				await self.send(
+					event, deferred: deferred, id: id, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
 			}
 			state.inFlightPublishes[id] = task
 			return task
@@ -423,11 +427,11 @@ public final class Context: Sendable {
 		return await task?.value ?? .success(())
 	}
 
-	private func send(_ event: PublishEvent, id: Int, preserveAttributeFloatSyntax: Bool) async -> Result<
-		Void, ABsmartlyError
-	> {
+	private func send(
+		_ event: PublishEvent, deferred: DeferredEvents, id: Int, preserveAttributeFloatSyntax: Bool
+	) async -> Result<Void, ABsmartlyError> {
 		let result: Result<Void, ABsmartlyError>
-		var batches = PublishBatches(event, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
+		var batches = PublishBatches(event, deferred: deferred, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
 		do throws(ABsmartlyError) {
 			while let (batch, body) = try batches.next() {
 				do {
@@ -443,9 +447,10 @@ public final class Context: Sendable {
 		} catch {
 			let pending = batches.pending
 			storage.withLock { state in
-				state.exposures.insert(contentsOf: pending.exposures, at: 0)
-				state.goals.insert(contentsOf: pending.goals, at: 0)
-				state.pendingCount += pending.exposures.count + pending.goals.count
+				state.exposures.insert(contentsOf: pending.fresh.exposures, at: 0)
+				state.goals.insert(contentsOf: pending.fresh.goals, at: 0)
+				state.deferred.append(pending.deferred)
+				state.pendingCount += pending.fresh.count + pending.deferred.count
 			}
 			Log.error("Publish failed", error)
 			emitError(error, onMain: true)

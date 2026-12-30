@@ -333,7 +333,9 @@ try await context.close()
 
 Exposures and goals are published `publishDelay` seconds after they are queued (0.1 s by default; a
 negative value disables it). `close()` publishes whatever is pending; call it when the user's session
-ends. A failed publish keeps the events queued for the next one.
+ends. A large queue is sent in batches, with one publish notification per successful request.
+A failed publish keeps unconfirmed events queued. Events rejected individually for size are retried
+after new and untried events on the next publish.
 
 ## Events
 

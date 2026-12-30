@@ -54,6 +54,22 @@ import Testing
 		#expect(env.log.publishes.last?.goals.map(\.name) == ["bad"])
 	}
 
+	@Test func retainsRejectedExposureAfterAcceptingGoal() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		_ = context.treatment(for: "exp_test_ab")
+		context.track("ok")
+		env.transport.enqueue(status: 413)
+		env.transport.enqueue(status: 413)
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		#expect(env.log.publishes.first?.goals.map(\.name) == ["ok"])
+		#expect(context.pendingEventCount == 1)
+		try await context.publish()
+		#expect(env.log.publishes.last?.exposures.count == 1)
+		#expect(env.log.publishes.last?.goals.isEmpty == true)
+		#expect(context.pendingEventCount == 0)
+	}
+
 	@Test func limitsRemoteRejections() async throws {
 		let env = ContextEnv()
 		let context = env.context()
@@ -64,7 +80,7 @@ import Testing
 		#expect(context.pendingEventCount == 8)
 		env.transport.defaultPublishStatus = 200
 		try await context.publish()
-		#expect(env.log.publishes.last?.goals.count == 8)
+		#expect(env.log.publishes.flatMap(\.goals).count == 8)
 	}
 
 	@Test func allowsLargeSingleGoalAndSkipsOversizedOne() async throws {
@@ -79,5 +95,49 @@ import Testing
 		let size = try #require(env.transport.publishes.first?.body?.count)
 		#expect(size > 9 * mib && size <= 10 * mib)
 		#expect(env.log.publishes.first?.goals.map(\.name) == ["large"])
+	}
+
+	@Test func defersRejectedPairsBehindUntriedAndNewGoals() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		for name in ["bad", "bad", "ok"] { context.track(name) }
+		for _ in 0..<12 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad""#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		context.track("later")
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["ok", "later"])
+		#expect(context.pendingEventCount == 2)
+	}
+
+	@Test func capsRecoveryEvenWithInterleavedSuccesses() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		for i in 0..<1000 { context.track(i.isMultiple(of: 2) ? "bad" : "ok") }
+		for _ in 0..<34 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad""#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		let accepted = env.log.publishes.flatMap(\.goals)
+		#expect(!accepted.isEmpty)
+		#expect(accepted.allSatisfy { $0.name == "ok" })
+		#expect(env.publishCount <= 33)
+		#expect(context.pendingEventCount + accepted.count == 1000)
+	}
+
+	@Test func includesSharedAttributesInNineMiBTarget() async throws {
+		let env = ContextEnv()
+		let context = env.context(attributes: ["text": .string(String(repeating: "x", count: 9 * 1024 * 1024))])
+		context.track("a")
+		context.track("b")
+		try await context.publish()
+		#expect(env.log.publishes.map { $0.goals.map(\.name) } == [["a"], ["b"]])
 	}
 }
