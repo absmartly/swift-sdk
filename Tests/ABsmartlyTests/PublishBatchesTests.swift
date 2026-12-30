@@ -1,0 +1,83 @@
+import Foundation
+import Testing
+
+@testable import ABsmartly
+
+@Suite struct PublishBatchesTests {
+	@Test func recoversAfterOutageWithinUTF8Limit() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		let payload = JSONValue.string(String(repeating: "🌊", count: 925_000))
+		for name in ["a", "b", "c"] {
+			context.track(name, properties: ["text": payload])
+			env.transport.enqueue(status: 401)
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		}
+		#expect(context.pendingEventCount == 3)
+		context.track("d", properties: ["text": payload])
+		try await context.publish()
+		let sizes = env.transport.publishes.map { $0.body!.count }
+		#expect(sizes.allSatisfy { $0 <= 9 * 1024 * 1024 })
+		#expect(env.log.publishes.map { $0.goals.map(\.name) } == [["a", "b"], ["c", "d"]])
+		#expect(context.pendingEventCount == 0)
+	}
+
+	@Test func countsUnitFanoutAndRestoresOnlyUnconfirmedEvents() async throws {
+		let env = ContextEnv()
+		let context = env.context(units: ["user_id": "1", "session_id": "2"])
+		_ = context.treatment(for: "exp_test_ab")
+		for index in 0..<4500 { context.track("g\(index)") }
+		env.transport.enqueue { _ in
+			context.track("later")
+			return HTTPResponse(statusCode: 200, body: Data())
+		}
+		env.transport.enqueue(status: 401)
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		#expect(context.pendingEventCount == 2)
+		#expect(env.log.publishes.first?.goals.count == 4499)
+		#expect(env.log.publishes.first?.exposures.count == 1)
+		try await context.publish()
+		#expect(env.log.publishes.last?.goals.map(\.name) == ["g4499", "later"])
+	}
+
+	@Test func splits413AndKeepsRejectedGoal() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		context.track("bad")
+		context.track("ok")
+		for _ in 0..<2 { env.transport.enqueue(status: 413, body: Data("<html/>".utf8)) }
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		#expect(env.publishCount == 3)
+		#expect(context.pendingEventCount == 1)
+		#expect(env.log.publishes.first?.goals.map(\.name) == ["ok"])
+		try await context.close()
+		#expect(env.log.publishes.last?.goals.map(\.name) == ["bad"])
+	}
+
+	@Test func limitsRemoteRejections() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		for _ in 0..<8 { context.track("same") }
+		env.transport.defaultPublishStatus = 413
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		#expect(env.publishCount == 5)
+		#expect(context.pendingEventCount == 8)
+		env.transport.defaultPublishStatus = 200
+		try await context.publish()
+		#expect(env.log.publishes.last?.goals.count == 8)
+	}
+
+	@Test func allowsLargeSingleGoalAndSkipsOversizedOne() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		let mib = 1024 * 1024
+		context.track("huge", properties: ["text": .string(String(repeating: "x", count: 10 * mib))])
+		context.track("large", properties: ["text": .string(String(repeating: "x", count: 9 * mib))])
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		#expect(context.pendingEventCount == 1)
+		#expect(env.publishCount == 1)
+		let size = try #require(env.transport.publishes.first?.body?.count)
+		#expect(size > 9 * mib && size <= 10 * mib)
+		#expect(env.log.publishes.first?.goals.map(\.name) == ["large"])
+	}
+}

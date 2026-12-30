@@ -402,7 +402,6 @@ public final class Context: Sendable {
 
 			let exposures = state.exposures
 			let goals = state.goals
-			let count = state.pendingCount
 			state.exposures = []
 			state.goals = []
 			state.pendingCount = 0
@@ -416,7 +415,7 @@ public final class Context: Sendable {
 			// sees either the queued events or the publish in flight.
 			let preserveAttributeFloatSyntax = state.preserveAttributeFloatSyntax
 			let task = Task { [self] in
-				await self.send(event, id: id, count: count, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
+				await self.send(event, id: id, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
 			}
 			state.inFlightPublishes[id] = task
 			return task
@@ -424,19 +423,29 @@ public final class Context: Sendable {
 		return await task?.value ?? .success(())
 	}
 
-	private func send(_ event: PublishEvent, id: Int, count: Int, preserveAttributeFloatSyntax: Bool) async -> Result<
+	private func send(_ event: PublishEvent, id: Int, preserveAttributeFloatSyntax: Bool) async -> Result<
 		Void, ABsmartlyError
 	> {
 		let result: Result<Void, ABsmartlyError>
-		do {
-			try await connection.publish(event, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
-			emit(.publish(event), onMain: true)
+		var batches = PublishBatches(event, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
+		do throws(ABsmartlyError) {
+			while let (batch, body) = try batches.next() {
+				do {
+					try await connection.publish(body: body)
+					batches.accept(batch)
+					emit(.publish(batch), onMain: true)
+				} catch {
+					guard case .httpStatus(413, _) = error else { throw error }
+					try batches.reject(batch, error: error)
+				}
+			}
 			result = .success(())
 		} catch {
+			let pending = batches.pending
 			storage.withLock { state in
-				state.exposures.insert(contentsOf: event.exposures, at: 0)
-				state.goals.insert(contentsOf: event.goals, at: 0)
-				state.pendingCount += count
+				state.exposures.insert(contentsOf: pending.exposures, at: 0)
+				state.goals.insert(contentsOf: pending.goals, at: 0)
+				state.pendingCount += pending.exposures.count + pending.goals.count
 			}
 			Log.error("Publish failed", error)
 			emitError(error, onMain: true)
