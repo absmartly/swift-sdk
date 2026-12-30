@@ -257,6 +257,35 @@ import Testing
 		}
 	}
 
+	@Test func returnsPriorityToGoalsWhenTheRejectedEventTypeChanges() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		for _ in 0..<24 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad"#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		context.track("bad")
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		context.setOverride(1, for: "visible")
+		_ = context.treatment(for: "visible")
+		context.track("bad")
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		context.track("ok")
+		for round in 0..<2 {
+			for i in 0..<2 {
+				let name = "bad-\(round)-\(i)"
+				context.setOverride(1, for: name)
+				_ = context.treatment(for: name)
+			}
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		}
+		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["ok"])
+		#expect(env.log.publishes.flatMap(\.exposures).map(\.name) == ["visible"])
+		#expect(context.pendingEventCount == 6)
+	}
+
 	@Test func sendsHeldExposuresAfterTheLastRetryRecovers() async throws {
 		let env = ContextEnv()
 		let context = env.context()
