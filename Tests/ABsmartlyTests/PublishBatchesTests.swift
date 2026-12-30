@@ -232,4 +232,94 @@ import Testing
 			}
 		}
 	}
+
+	@Test func retainsExposuresWhileRejectedGoalsKeepArriving() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		for _ in 0..<64 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad"#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		for round in 0..<7 {
+			let name = "visible-\(round)"
+			context.setOverride(1, for: name)
+			_ = context.treatment(for: name)
+			context.track("bad1")
+			context.track("bad2")
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+			let accepted = env.log.publishes.flatMap(\.exposures).map(\.name)
+			#expect(context.pendingEventCount + accepted.count == 3 * (round + 1))
+			if round.isMultiple(of: 2) {
+				#expect(accepted == (0...round).map { "visible-\($0)" })
+			}
+		}
+	}
+
+	@Test func sendsHeldExposuresAfterTheLastRetryRecovers() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		context.track("retry")
+		env.transport.enqueue(status: 413)
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		context.setOverride(1, for: "visible")
+		_ = context.treatment(for: "visible")
+		context.track("fresh")
+		try await context.publish()
+		#expect(context.pendingEventCount == 0)
+		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["retry", "fresh"])
+		#expect(env.log.publishes.flatMap(\.exposures).map(\.name) == ["visible"])
+	}
+
+	@Test func overlappingPublishesDoNotResetTheWaitingExposuresTurn() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		context.track("bad")
+		env.transport.enqueue(status: 413)
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		context.setOverride(1, for: "visible")
+		_ = context.treatment(for: "visible")
+		for round in 0..<2 {
+			context.track("bad")
+			env.transport.enqueue { _ in
+				context.track("concurrent")
+				try await context.publish()
+				return HTTPResponse(statusCode: 413, body: Data())
+			}
+			env.transport.enqueue(status: 200)
+			for _ in 0..<(round == 0 ? 1 : 8) {
+				env.transport.enqueue { request in
+					let bad = request.body?.range(of: Data(#""bad"#.utf8)) != nil
+					return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+				}
+			}
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		}
+		#expect(env.log.publishes.flatMap(\.exposures).map(\.name) == ["visible"])
+		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["concurrent", "concurrent"])
+		#expect(context.pendingEventCount == 3)
+	}
+
+	@Test func interruptionDoesNotUseUpTheWaitingGoalsTurn() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		context.track("bad")
+		env.transport.enqueue(status: 413)
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		context.setOverride(1, for: "bad-exposure")
+		_ = context.treatment(for: "bad-exposure")
+		context.track("visible")
+		env.transport.enqueue(status: 401)
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		for _ in 0..<6 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad"#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["visible"])
+		#expect(context.pendingEventCount == 2)
+	}
 }

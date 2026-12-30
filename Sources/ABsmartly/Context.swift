@@ -405,11 +405,6 @@ public final class Context: Sendable {
 			let goals = state.goals
 			let deferred = state.deferred
 			let goalsFirst = state.goalsFirst
-			if !deferred.isEmpty && !goals.isEmpty && !exposures.isEmpty {
-				state.goalsFirst.toggle()
-			} else {
-				state.goalsFirst = true
-			}
 			state.deferred = []
 			state.exposures = []
 			state.goals = []
@@ -457,6 +452,11 @@ public final class Context: Sendable {
 		} catch {
 			let pending = batches.pending
 			storage.withLock { state in
+				if !pending.goals.isEmpty && pending.exposures.count < event.exposures.count {
+					state.goalsFirst = true
+				} else if !pending.exposures.isEmpty && pending.goals.count < event.goals.count {
+					state.goalsFirst = false
+				}
 				state.exposures.insert(contentsOf: pending.exposures, at: 0)
 				state.goals.insert(contentsOf: pending.goals, at: 0)
 				state.deferred += pending.deferred
