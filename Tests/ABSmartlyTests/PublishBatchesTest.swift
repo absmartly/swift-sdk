@@ -19,7 +19,7 @@ final class PublishBatchesTest: XCTestCase {
 			httpClient: http)
 		http.putUrlQueryHeadersBodyClosure = { [unowned self] _, _, _, body in
 			self.onPut?()
-			if self.rejectBad && body?.range(of: Data(#""bad""#.utf8)) != nil {
+			if self.rejectBad && body?.range(of: Data(#""bad"#.utf8)) != nil {
 				self.statuses.append(413)
 			}
 			return .value(DefaultHTTPResponse(
@@ -164,5 +164,51 @@ final class PublishBatchesTest: XCTestCase {
 		context.track("b")
 		try settle(context.publish())
 		XCTAssertEqual(try names(), [["a"], ["b"]])
+	}
+
+	func testRotatesRejectedEventsWhenAnOlderGoalBecomesDeliverable() throws {
+		for exposures in [true, false] {
+			let context = try makeContext()
+			for name in ["bad1", "bad2"] {
+				if exposures {
+					context.setOverride(experimentName: name, variant: 1)
+					_ = context.getTreatment(name)
+				} else {
+					context.track(name)
+				}
+			}
+			context.track("recover")
+			rejectBad = false
+			statuses = Array(repeating: 413, count: 32)
+			for _ in 0..<2 {
+				XCTAssertThrowsError(try settle(context.publish()))
+				XCTAssertEqual(context.getPendingCount(), 3)
+			}
+			let start = bodies.count
+			statuses = []
+			rejectBad = true
+			for _ in 0..<2 {
+				XCTAssertThrowsError(try settle(context.publish()))
+			}
+			let accepted = bodies.dropFirst(start).filter { $0.range(of: Data(#""bad"#.utf8)) == nil }
+			XCTAssertEqual(accepted.count, 1)
+			XCTAssertNotNil(accepted.first?.range(of: Data(#""recover""#.utf8)))
+			XCTAssertEqual(context.getPendingCount(), 2)
+		}
+	}
+
+	func testRetriesRecoveredGoalDespiteNewRejectionsOnEveryPublish() throws {
+		let context = try makeContext()
+		context.track("recover")
+		statuses = [413]
+		XCTAssertThrowsError(try settle(context.publish()))
+		rejectBad = true
+		for _ in 0..<3 {
+			for name in ["fresh", "bad", "bad"] { context.track(name) }
+			XCTAssertThrowsError(try settle(context.publish()))
+		}
+		let accepted = try names().dropFirst().filter { !$0.contains("bad") }.flatMap { $0 }
+		XCTAssertEqual(accepted, ["recover", "fresh", "fresh", "fresh"])
+		XCTAssertEqual(context.getPendingCount(), 6)
 	}
 }

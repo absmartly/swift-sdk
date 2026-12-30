@@ -85,7 +85,7 @@ public final class Context {
 	private var nextPublishId: UInt = 0
 	private var exposures: [Exposure] = []
 	private var achievements: [GoalAchievement] = []
-	private var deferred = DeferredEvents()
+	private var deferred: [DeferredEvent] = []
 
 	private var publishDelay: TimeInterval = 0
 	private var refreshInterval: TimeInterval = 0
@@ -826,8 +826,12 @@ public final class Context {
 				if previousState == Context.failedState {
 					self.assignmentCache = [:]
 					self.dataGeneration += 1
-					let dropped = self.exposures.count + self.deferred.exposures.count
-					self.deferred.exposures = []
+					let deferredCount = self.deferred.count
+					self.deferred.removeAll {
+						if case .exposure = $0 { return true }
+						return false
+					}
+					let dropped = self.exposures.count + deferredCount - self.deferred.count
 					self.exposures = []
 					if dropped > 0 {
 						self.pendingCount.wrappingDecrement(by: UInt(dropped), ordering: .releasing)
@@ -969,7 +973,7 @@ public final class Context {
 			if eventCount > 0 {
 				var localExposures: [Exposure] = []
 				var localAchievements: [GoalAchievement] = []
-				var localDeferred = DeferredEvents()
+				var localDeferred: [DeferredEvent] = []
 				var localUnits: [Unit] = []
 				var localAttributes: [Attribute] = []
 				var publishId: UInt = 0
@@ -984,7 +988,7 @@ public final class Context {
 					if isFailed() {
 						exposures = []
 						achievements = []
-						deferred = DeferredEvents()
+						deferred = []
 						pendingCount.store(0, ordering: .releasing)
 						return Promise<Void>.value(())
 					}
@@ -1002,7 +1006,7 @@ public final class Context {
 						}
 
 						localDeferred = deferred
-						deferred = DeferredEvents()
+						deferred = []
 						pendingCount.store(0, ordering: .releasing)
 
 						// Register the close barrier in the same critical section that drains the
@@ -1059,13 +1063,13 @@ public final class Context {
 						// .allErrors: a cancelled publish must re-queue its events too, or they are lost
 						// and close() never settles.
 						let pending = batches?.pending
-						let remainingExposures = pending?.fresh.exposures ?? localExposures
-						let remainingGoals = pending?.fresh.goals ?? localAchievements
+						let remainingExposures = pending?.exposures ?? localExposures
+						let remainingGoals = pending?.goals ?? localAchievements
 						self.eventLock.lock()
 						self.exposures.insert(contentsOf: remainingExposures, at: 0)
 						self.achievements.insert(contentsOf: remainingGoals, at: 0)
 						let later = pending?.deferred ?? localDeferred
-						self.deferred.append(later)
+						self.deferred += later
 						let count = remainingExposures.count + remainingGoals.count + later.count
 						self.pendingCount.wrappingIncrement(by: UInt(count), ordering: .releasing)
 						self.eventLock.unlock()
@@ -1100,7 +1104,7 @@ public final class Context {
 
 			exposures = []
 			achievements = []
-			deferred = DeferredEvents()
+			deferred = []
 			pendingCount.store(0, ordering: .releasing)
 		}
 
