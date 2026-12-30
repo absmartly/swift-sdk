@@ -186,4 +186,24 @@ import Testing
 		#expect(Set(sizes.dropFirst()).count == 1)
 		#expect(context.pendingEventCount == 2)
 	}
+
+	@Test func retriesRecoveredGoalDespiteNewRejectionsOnEveryPublish() async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		context.track("recover")
+		env.transport.enqueue(status: 413)
+		await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		for _ in 0..<32 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad""#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		for _ in 0..<3 {
+			for name in ["fresh", "bad", "bad"] { context.track(name) }
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+		}
+		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["recover", "fresh", "fresh", "fresh"])
+		#expect(context.pendingEventCount == 6)
+	}
 }

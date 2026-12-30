@@ -17,6 +17,7 @@ struct PublishBatches {
 	private var deferred: ArraySlice<DeferredEvent>
 	private var rejected: [DeferredEvent] = []
 	private var retrying = false
+	private var leading: PublishEvent?
 	private var remoteFailure: ABsmartlyError?
 	private var remainingAttempts = 32
 	private var consecutiveRejections = 0
@@ -28,6 +29,14 @@ struct PublishBatches {
 		self.preserveAttributeFloatSyntax = preserveAttributeFloatSyntax
 		maxEvents = max(1, 9000 / max(1, event.units.count))
 		limit = maxEvents
+		if total > 0, let first = deferred.first {
+			var item = batch(0..<0)
+			switch first {
+			case .exposure(let exposure): item.exposures = [exposure]
+			case .goal(let goal): item.goals = [goal]
+			}
+			leading = item
+		}
 	}
 
 	private var total: Int { event.exposures.count + event.goals.count }
@@ -104,10 +113,9 @@ struct PublishBatches {
 					guard remainingAttempts > 0 else { throw error }
 					remainingAttempts -= 1
 				}
-				let end = try nextEnd()
-				let part = batch(start..<end)
+				let part = try leading ?? batch(start..<nextEnd())
 				let body = try encode(part)
-				if body.count <= (end == start + 1 ? Self.maxBytes : Self.targetBytes) {
+				if body.count <= (part.exposures.count + part.goals.count == 1 ? Self.maxBytes : Self.targetBytes) {
 					return (part, body)
 				}
 				try reject(part, error: .decoding("Publish payload exceeds 10 MiB"), remote: false)
@@ -121,8 +129,17 @@ struct PublishBatches {
 		}
 	}
 
+	private mutating func advance(_ count: Int) {
+		if leading != nil {
+			leading = nil
+			deferred.removeFirst()
+		} else {
+			start += count
+		}
+	}
+
 	mutating func accept(_ batch: PublishEvent) {
-		start += batch.exposures.count + batch.goals.count
+		advance(batch.exposures.count + batch.goals.count)
 		if consecutiveRejections > 0 { limit = maxEvents }
 		consecutiveRejections = 0
 	}
@@ -137,7 +154,7 @@ struct PublishBatches {
 		failure = error
 		if let exposure = batch.exposures.first { rejected.append(.exposure(exposure)) }
 		if let goal = batch.goals.first { rejected.append(.goal(goal)) }
-		start += 1
+		advance(1)
 		if remote {
 			consecutiveRejections += 1
 			if consecutiveRejections >= 2 { throw error }
