@@ -206,4 +206,30 @@ import Testing
 		#expect(env.log.publishes.flatMap(\.goals).map(\.name) == ["recover", "fresh", "fresh", "fresh"])
 		#expect(context.pendingEventCount == 6)
 	}
+
+	@Test(arguments: [1, 2])
+	func deliversGoalsWhileRejectedExposuresKeepArriving(count: Int) async throws {
+		let env = ContextEnv()
+		let context = env.context()
+		for _ in 0..<64 {
+			env.transport.enqueue { request in
+				let bad = request.body?.range(of: Data(#""bad"#.utf8)) != nil
+				return HTTPResponse(statusCode: bad ? 413 : 200, body: Data())
+			}
+		}
+		for round in 0..<6 {
+			for i in 0..<count {
+				let name = "bad-\(round)-\(i)"
+				context.setOverride(1, for: name)
+				_ = context.treatment(for: name)
+			}
+			context.track("goal-\(round)")
+			await #expect(throws: ABsmartlyError.self) { try await context.publish() }
+			if !round.isMultiple(of: 2) {
+				let accepted = env.log.publishes.flatMap(\.goals).map(\.name)
+				#expect(accepted == (0...round).map { "goal-\($0)" })
+				#expect(context.pendingEventCount == count * (round + 1))
+			}
+		}
+	}
 }

@@ -404,6 +404,12 @@ public final class Context: Sendable {
 			let exposures = state.exposures
 			let goals = state.goals
 			let deferred = state.deferred
+			let goalsFirst = state.goalsFirst
+			if !deferred.isEmpty && !goals.isEmpty && !exposures.isEmpty {
+				state.goalsFirst.toggle()
+			} else {
+				state.goalsFirst = true
+			}
 			state.deferred = []
 			state.exposures = []
 			state.goals = []
@@ -419,7 +425,8 @@ public final class Context: Sendable {
 			let preserveAttributeFloatSyntax = state.preserveAttributeFloatSyntax
 			let task = Task { [self] in
 				await self.send(
-					event, deferred: deferred, id: id, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
+					event, deferred: deferred, goalsFirst: goalsFirst, id: id,
+					preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
 			}
 			state.inFlightPublishes[id] = task
 			return task
@@ -428,10 +435,13 @@ public final class Context: Sendable {
 	}
 
 	private func send(
-		_ event: PublishEvent, deferred: [DeferredEvent], id: Int, preserveAttributeFloatSyntax: Bool
+		_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool, id: Int,
+		preserveAttributeFloatSyntax: Bool
 	) async -> Result<Void, ABsmartlyError> {
 		let result: Result<Void, ABsmartlyError>
-		var batches = PublishBatches(event, deferred: deferred, preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
+		var batches = PublishBatches(
+			event, deferred: deferred, goalsFirst: goalsFirst,
+			preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
 		do throws(ABsmartlyError) {
 			while let (batch, body) = try batches.next() {
 				do {

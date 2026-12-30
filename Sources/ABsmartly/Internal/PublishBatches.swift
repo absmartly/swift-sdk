@@ -18,12 +18,13 @@ struct PublishBatches {
 	private var rejected: [DeferredEvent] = []
 	private var retrying = false
 	private var leading: PublishEvent?
+	private var heldExposures: [Exposure] = []
 	private var remoteFailure: ABsmartlyError?
 	private var remainingAttempts = 32
 	private var consecutiveRejections = 0
 	private var failure: ABsmartlyError?
 
-	init(_ event: PublishEvent, deferred: [DeferredEvent], preserveAttributeFloatSyntax: Bool) {
+	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool, preserveAttributeFloatSyntax: Bool) {
 		self.event = event
 		self.deferred = deferred[...]
 		self.preserveAttributeFloatSyntax = preserveAttributeFloatSyntax
@@ -36,6 +37,10 @@ struct PublishBatches {
 			case .goal(let goal): item.goals = [goal]
 			}
 			leading = item
+			if goalsFirst && !event.goals.isEmpty {
+				heldExposures = event.exposures
+				self.event.exposures = []
+			}
 		}
 	}
 
@@ -58,15 +63,21 @@ struct PublishBatches {
 		}
 		later += deferred
 		later += rejected
-		return (retrying ? [] : part.exposures, retrying ? [] : part.goals, later)
+		return (retrying ? [] : heldExposures + part.exposures, retrying ? [] : part.goals, later)
 	}
 
-	private mutating func loadDeferred() {
+	private mutating func loadNextGroup() {
+		start = 0
+		limit = maxEvents
+		if !heldExposures.isEmpty {
+			event.exposures = heldExposures
+			heldExposures = []
+			event.goals = []
+			return
+		}
 		event.exposures = []
 		event.goals = []
 		retrying = true
-		start = 0
-		limit = maxEvents
 		while let item = deferred.first {
 			switch item {
 			case .exposure(let exposure):
@@ -107,8 +118,8 @@ struct PublishBatches {
 
 	mutating func next() throws(ABsmartlyError) -> (PublishEvent, Data)? {
 		do {
-			while start < total || !deferred.isEmpty {
-				if start == total { loadDeferred() }
+			while start < total || !heldExposures.isEmpty || !deferred.isEmpty {
+				if start == total { loadNextGroup() }
 				if let error = remoteFailure {
 					guard remainingAttempts > 0 else { throw error }
 					remainingAttempts -= 1
