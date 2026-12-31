@@ -10,6 +10,7 @@ final class PublishBatches {
 	private static let targetBytes = 9 * 1024 * 1024
 	private static let maxBytes = 10 * 1024 * 1024
 	private let event: PublishEvent
+	private let encode: (PublishEvent) throws -> Data
 	private var envelopeBytes: Int?
 	private var start = 0
 	private var limit: Int
@@ -24,7 +25,11 @@ final class PublishBatches {
 	private var consecutiveRejections = 0
 	private var failure: Error?
 
-	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool?) {
+	init(
+		_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool?,
+		encode: @escaping (PublishEvent) throws -> Data = { try JSONEncoder().encode($0) }
+	) {
+		self.encode = encode
 		self.event = event
 		self.deferred = deferred[...]
 		maxEvents = max(1, 9000 / max(1, event.units.count))
@@ -89,9 +94,12 @@ final class PublishBatches {
 		}
 	}
 
-	private func nextEnd() throws -> Int {
-		if total == 1 { return 1 }
-		var bytes = try envelopeBytes ?? JSONEncoder().encode(batch(0..<0)).count
+	private func nextPart() throws -> (part: PublishEvent, oversized: Bool) {
+		if let leading = leading { return (leading, false) }
+		if total == 1 && envelopeBytes == nil && deferred.isEmpty && heldExposures.isEmpty {
+			return (batch(0..<1), false)
+		}
+		var bytes = try envelopeBytes ?? encode(batch(0..<0)).count
 		envelopeBytes = bytes
 		guard bytes < Self.maxBytes else { throw ABSmartlyError("Publish metadata exceeds 10 MiB") }
 		let encoder = JSONEncoder()
@@ -104,10 +112,13 @@ final class PublishBatches {
 				bytes += end == start || end == event.exposures.count ? #","goals":[]"#.utf8.count : 1
 				bytes += try encoder.encode(event.goals[end - event.exposures.count]).count
 			}
-			if bytes > Self.targetBytes && end > start { break }
+			if bytes > Self.targetBytes {
+				if end > start { break }
+				return (batch(start..<(start + 1)), bytes > Self.maxBytes)
+			}
 			end += 1
 		}
-		return end
+		return (batch(start..<end), false)
 	}
 
 	private func next() throws -> (PublishEvent, Data)? {
@@ -117,10 +128,13 @@ final class PublishBatches {
 				guard remainingAttempts > 0 else { throw error }
 				remainingAttempts -= 1
 			}
-			let part = try leading ?? batch(start..<nextEnd())
-			let body = try JSONEncoder().encode(part)
-			if body.count <= (part.exposures.count + part.goals.count == 1 ? Self.maxBytes : Self.targetBytes) {
-				return (part, body)
+			let (part, oversized) = try nextPart()
+			if !oversized {
+				let body = try encode(part)
+				let single = part.exposures.count + part.goals.count == 1
+				if body.count <= (single ? Self.maxBytes : Self.targetBytes) {
+					return (part, body)
+				}
 			}
 			try reject(part, error: ABSmartlyError("Publish payload exceeds 10 MiB"), remote: false)
 		}

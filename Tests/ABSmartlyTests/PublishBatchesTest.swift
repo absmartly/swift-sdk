@@ -10,14 +10,7 @@ final class PublishBatchesTest: XCTestCase {
 	private var statuses: [Int] = []
 	private var onPut: (() -> Void)?
 
-	private func makeContext() throws -> Context {
-		let config = ContextConfig()
-		config.publishDelay = -1
-		config.setUnits(units: ["user_id": "1", "session_id": "2"])
-		let client = try DefaultClient(
-			config: ClientConfig(
-				apiKey: "test", application: "app", endpoint: "https://localhost", environment: "test"),
-			httpClient: http)
+	private func makeClient() throws -> DefaultClient {
 		http.putUrlQueryHeadersBodyClosure = { [unowned self] _, _, _, body in
 			self.onPut?()
 			if self.rejectBad && body?.range(of: Data(#""bad"#.utf8)) != nil {
@@ -28,6 +21,17 @@ final class PublishBatchesTest: XCTestCase {
 					status: self.statuses.isEmpty ? 200 : self.statuses.removeFirst(), statusMessage: "response",
 					contentType: "text/html", content: Data("<html/>".utf8)))
 		}
+		return try DefaultClient(
+			config: ClientConfig(
+				apiKey: "test", application: "app", endpoint: "https://localhost", environment: "test"),
+			httpClient: http)
+	}
+
+	private func makeContext() throws -> Context {
+		let config = ContextConfig()
+		config.publishDelay = -1
+		config.setUnits(units: ["user_id": "1", "session_id": "2"])
+		let client = try makeClient()
 		return Context(
 			config: config, clock: FixedClock(1_620_000_000_000), scheduler: SchedulerMock(),
 			handler: DefaultContextPublisher(client: client), provider: ContextDataProviderMock(), logger: nil,
@@ -157,6 +161,44 @@ final class PublishBatchesTest: XCTestCase {
 		XCTAssertFalse(accepted.isEmpty)
 		XCTAssertLessThanOrEqual(bodies.count, 33)
 		XCTAssertEqual(Int(context.getPendingCount()) + accepted.count, 1000)
+	}
+
+	func testSkipsKnownOversizedBodies() throws {
+		let text = String(repeating: "x", count: 10 * 1024 * 1024 - 8192)
+		let goal = GoalAchievement("huge", achievedAt: 0, properties: ["text": JSON(String(repeating: "x", count: 8192))])
+		let event = PublishEvent(
+			true, [], 0, [], Array(repeating: goal, count: 100), [Attribute("shared", value: JSON(text), setAt: 0)])
+		var encodes = 0
+		let batches = PublishBatches(event, deferred: [], goalsFirst: nil) { part in
+			encodes += 1
+			return try JSONEncoder().encode(part)
+		}
+		let client = try makeClient()
+		XCTAssertThrowsError(try settle(batches.publish(using: client) { _ in XCTFail("Unexpected success") })) {
+			XCTAssertEqual(($0 as? ABSmartlyError)?.errorMessage, "Publish payload exceeds 10 MiB")
+		}
+		XCTAssertEqual(encodes, 1)
+		XCTAssertTrue(bodies.isEmpty)
+		XCTAssertEqual(batches.pending.deferred.count, 100)
+	}
+
+	func testSendsExactLimitAfterOversizedGoal() throws {
+		let context = try makeContext()
+		let limit = 10 * 1024 * 1024
+		context.setAttribute(name: "shared", value: JSON(String(repeating: "x", count: limit - 8192)))
+		func track(_ length: Int) {
+			context.track("goal", properties: ["text": JSON(String(repeating: "x", count: length))])
+		}
+		track(0)
+		try settle(context.publish())
+		let overhead = try XCTUnwrap(bodies.first?.count)
+		track(limit - overhead + 1)
+		track(limit - overhead)
+		XCTAssertThrowsError(try settle(context.publish())) {
+			XCTAssertEqual(($0 as? ABSmartlyError)?.errorMessage, "Publish payload exceeds 10 MiB")
+		}
+		XCTAssertEqual(bodies.map(\.count), [overhead, limit])
+		XCTAssertEqual(context.getPendingCount(), 1)
 	}
 
 	func testIncludesSharedAttributesInNineMiBTarget() throws {
