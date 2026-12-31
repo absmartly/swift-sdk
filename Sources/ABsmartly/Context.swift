@@ -435,9 +435,10 @@ public final class Context: Sendable {
 		preserveAttributeFloatSyntax: Bool
 	) async -> Result<Void, ABsmartlyError> {
 		let result: Result<Void, ABsmartlyError>
-		var batches = PublishBatches(
-			event, deferred: deferred, goalsFirst: goalsFirst,
-			preserveAttributeFloatSyntax: preserveAttributeFloatSyntax)
+		var batches = PublishBatches(event, deferred: deferred, goalsFirst: goalsFirst) { batch in
+			try preserveAttributeFloatSyntax
+				? SwitchbackAttributeJSON.encode(batch) : JSONEncoder.absmartly().encode(batch)
+		}
 		do throws(ABsmartlyError) {
 			while let (batch, body) = try batches.next() {
 				do {

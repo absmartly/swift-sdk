@@ -132,6 +132,42 @@ import Testing
 		#expect(context.pendingEventCount + accepted.count == 1000)
 	}
 
+	@Test func skipsKnownOversizedBodies() throws {
+		let text = String(repeating: "x", count: 10 * 1024 * 1024 - 8192)
+		let goal = Goal(name: "huge", achievedAt: 0, properties: ["text": .string(String(repeating: "x", count: 8192))])
+		let event = PublishEvent(
+			units: [], publishedAt: 0, exposures: [], goals: Array(repeating: goal, count: 100),
+			attributes: [.init(name: "shared", value: .string(text), setAt: 0)])
+		var encodes = 0
+		var batches = PublishBatches(event, deferred: [], goalsFirst: nil) { part in
+			encodes += 1
+			return try JSONEncoder.absmartly().encode(part)
+		}
+		#expect(throws: ABsmartlyError.decoding("Publish payload exceeds 10 MiB")) { try batches.next() }
+		#expect(encodes == 1)
+		#expect(batches.pending.deferred.count == 100)
+	}
+
+	@Test func sendsExactLimitAfterOversizedGoal() async throws {
+		let env = ContextEnv()
+		let context = env.context(attributes: [
+			"shared": .string(String(repeating: "x", count: 10 * 1024 * 1024 - 8192))
+		])
+		func track(_ length: Int) {
+			context.track("goal", properties: ["text": .string(String(repeating: "x", count: length))])
+		}
+		track(0)
+		try await context.publish()
+		let limit = 10 * 1024 * 1024
+		let overhead = try #require(env.transport.publishes.first?.body?.count)
+		track(limit - overhead + 1)
+		track(limit - overhead)
+		await #expect(throws: ABsmartlyError.decoding("Publish payload exceeds 10 MiB")) { try await context.publish() }
+		#expect(env.publishCount == 2)
+		#expect(env.transport.publishes.last?.body?.count == limit)
+		#expect(context.pendingEventCount == 1)
+	}
+
 	@Test func includesSharedAttributesInNineMiBTarget() async throws {
 		let env = ContextEnv()
 		let context = env.context(attributes: ["text": .string(String(repeating: "x", count: 9 * 1024 * 1024))])

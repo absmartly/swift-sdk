@@ -9,7 +9,7 @@ struct PublishBatches {
 	private static let targetBytes = 9 * 1024 * 1024
 	private static let maxBytes = 10 * 1024 * 1024
 	private var event: PublishEvent
-	private let preserveAttributeFloatSyntax: Bool
+	private let encode: (PublishEvent) throws -> Data
 	private var envelopeBytes: Int?
 	private var start = 0
 	private var limit: Int
@@ -24,10 +24,13 @@ struct PublishBatches {
 	private var consecutiveRejections = 0
 	private var failure: ABsmartlyError?
 
-	init(_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool?, preserveAttributeFloatSyntax: Bool) {
+	init(
+		_ event: PublishEvent, deferred: [DeferredEvent], goalsFirst: Bool?,
+		encode: @escaping (PublishEvent) throws -> Data
+	) {
 		self.event = event
 		self.deferred = deferred[...]
-		self.preserveAttributeFloatSyntax = preserveAttributeFloatSyntax
+		self.encode = encode
 		maxEvents = max(1, 9000 / max(1, event.units.count))
 		limit = maxEvents
 		if total > 0, let first = deferred.first {
@@ -90,13 +93,11 @@ struct PublishBatches {
 		}
 	}
 
-	private func encode(_ batch: PublishEvent) throws -> Data {
-		try preserveAttributeFloatSyntax
-			? SwitchbackAttributeJSON.encode(batch) : JSONEncoder.absmartly().encode(batch)
-	}
-
-	private mutating func nextEnd() throws -> Int {
-		if total == 1 { return 1 }
+	private mutating func nextPart() throws -> (part: PublishEvent, oversized: Bool) {
+		if let leading = leading { return (leading, false) }
+		if total == 1 && envelopeBytes == nil && deferred.isEmpty && heldExposures.isEmpty {
+			return (batch(0..<1), false)
+		}
 		var bytes = try envelopeBytes ?? encode(batch(0..<0)).count
 		envelopeBytes = bytes
 		guard bytes < Self.maxBytes else { throw ABsmartlyError.decoding("Publish metadata exceeds 10 MiB") }
@@ -110,10 +111,13 @@ struct PublishBatches {
 				bytes += end == start || end == event.exposures.count ? #","goals":[]"#.utf8.count : 1
 				bytes += try encoder.encode(event.goals[end - event.exposures.count]).count
 			}
-			if bytes > Self.targetBytes && end > start { break }
+			if bytes > Self.targetBytes {
+				if end > start { break }
+				return (batch(start..<(start + 1)), bytes > Self.maxBytes)
+			}
 			end += 1
 		}
-		return end
+		return (batch(start..<end), false)
 	}
 
 	mutating func next() throws(ABsmartlyError) -> (PublishEvent, Data)? {
@@ -124,10 +128,13 @@ struct PublishBatches {
 					guard remainingAttempts > 0 else { throw error }
 					remainingAttempts -= 1
 				}
-				let part = try leading ?? batch(start..<nextEnd())
-				let body = try encode(part)
-				if body.count <= (part.exposures.count + part.goals.count == 1 ? Self.maxBytes : Self.targetBytes) {
-					return (part, body)
+				let (part, oversized) = try nextPart()
+				if !oversized {
+					let body = try encode(part)
+					let single = part.exposures.count + part.goals.count == 1
+					if body.count <= (single ? Self.maxBytes : Self.targetBytes) {
+						return (part, body)
+					}
 				}
 				try reject(part, error: .decoding("Publish payload exceeds 10 MiB"), remote: false)
 			}
