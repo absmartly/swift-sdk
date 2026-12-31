@@ -77,6 +77,10 @@ struct Connection: Sendable {
 			// Non-finite numbers encode as null; Foundation can still reject, e.g., very deep nesting.
 			throw .decoding(error.safeDescription)
 		}
+		try await publish(body: body)
+	}
+
+	func publish(body: Data) async throws(ABsmartlyError) {
 		_ = try await send(method: "PUT", url: publishURL, body: body)
 	}
 

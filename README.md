@@ -333,7 +333,11 @@ try await context.close()
 
 Exposures and goals are published `publishDelay` seconds after they are queued (0.1 s by default; a
 negative value disables it). `close()` publishes whatever is pending; call it when the user's session
-ends. A failed publish keeps the events queued for the next one.
+ends. A large queue is sent in batches, with one publish notification per successful request.
+A failed publish keeps unconfirmed events queued. When a queue contains both new and previously
+rejected events, one older event gets a retry before the new events. The other retries follow them.
+During recovery, goals and exposures take turns going first. After an HTTP 413, the SDK makes
+at most 32 more batch sends per publish. Transient errors can cause extra transport attempts.
 
 ## Events
 
